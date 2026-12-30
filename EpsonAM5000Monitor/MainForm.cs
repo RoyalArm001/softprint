@@ -956,7 +956,7 @@ internal sealed class MainForm : Form
         _smtpPort.Value = 587;
         _smtpUser.PlaceholderText = "name@example.com";
         _smtpPassword.UseSystemPasswordChar = true;
-        _emailRecipient.PlaceholderText = "report-recipient@example.com";
+        _emailRecipient.PlaceholderText = "first@example.com, second@example.com, third@example.com";
         _emailSendTime.Format = DateTimePickerFormat.Custom;
         _emailSendTime.CustomFormat = "HH:mm";
         _emailSendTime.ShowUpDown = true;
@@ -964,7 +964,7 @@ internal sealed class MainForm : Form
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Պորտ", "Port"), _smtpPort, 92));
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Էլ․ փոստ / մուտքանուն", "Email / SMTP login"), _smtpUser, 240));
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Գաղտնաբառ / App Password", "Password / App Password"), _smtpPassword, 250));
-        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ստացողի էլ․ փոստ", "Recipient email"), _emailRecipient, 260));
+        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ստացողների էլ․ փոստ (մի քանիսը՝ ստորակետով)", "Recipient emails (comma-separated)"), _emailRecipient, 420));
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ուղարկման ժամ", "Send time"), _emailSendTime, 120));
         emailBody.Controls.Add(emailFields);
 
@@ -1672,7 +1672,8 @@ internal sealed class MainForm : Form
                     "SMTP login could not be verified. Check the SMTP settings and connection."));
 
             _emailSending = true;
-            var address = _emailRecipient.Text.Trim();
+            var recipients = ParseEmailRecipients(_emailRecipient.Text);
+            var recipientList = string.Join(", ", recipients);
             var appPassword = NormalizeAppPassword(_smtpPassword.Text);
             using var message = new MailMessage
             {
@@ -1680,7 +1681,8 @@ internal sealed class MainForm : Form
                 Subject = AppText.Pick("Տպիչների մոնիտոր — փորձնական նամակ", "Printer monitor — test email"),
                 Body = AppText.Pick("Փորձնական նամակ․ SMTP կապը հաջողությամբ աշխատում է։", "Test email: SMTP connection is working.")
             };
-            message.To.Add(new MailAddress(address));
+            foreach (var recipient in recipients)
+                message.To.Add(new MailAddress(recipient));
             using var client = new SmtpClient(_smtpHost.Text.Trim(), (int)_smtpPort.Value)
             {
                 EnableSsl = true,
@@ -1691,7 +1693,7 @@ internal sealed class MainForm : Form
             await client.SendMailAsync(message, _lifetimeCts.Token);
             if (IsDisposed || Disposing) return;
             MessageBox.Show(this,
-                AppText.Pick($"Փորձնական նամակն ուղարկվեց {address} հասցեին։ Ստուգեք նաև Spam պանակը։", $"Test email sent to {address}. Check the Spam folder too."),
+                AppText.Pick($"Փորձնական նամակն ուղարկվեց՝ {recipientList}։ Ստուգեք նաև Spam պանակը։", $"Test email sent to: {recipientList}. Check the Spam folder too."),
                 AppText.Pick("Ուղարկվեց", "Sent"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested) { }
@@ -1706,6 +1708,32 @@ internal sealed class MainForm : Form
     }
 
     private static string NormalizeAppPassword(string password) => new(password.Where(c => !char.IsWhiteSpace(c)).ToArray());
+
+    private static List<string> ParseEmailRecipients(string raw)
+    {
+        var items = raw.Split([',', ';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (items.Count == 0)
+            throw new InvalidOperationException(AppText.Pick(
+                "Մուտքագրեք առնվազն մեկ ստացողի էլ․ փոստի հասցե։",
+                "Enter at least one recipient email address."));
+        var validated = new List<string>(items.Count);
+        foreach (var item in items)
+        {
+            try
+            {
+                validated.Add(new MailAddress(item).Address);
+            }
+            catch
+            {
+                throw new InvalidOperationException(AppText.Pick(
+                    $"Ստացողի էլ․ փոստի հասցեն սխալ է՝ {item}",
+                    $"Invalid recipient email address: {item}"));
+            }
+        }
+        return validated;
+    }
 
     private static string DescribeEmailError(Exception error)
     {
@@ -2465,7 +2493,8 @@ internal sealed class MainForm : Form
                     $"Ամսաթիվ՝ {reportKey}\nՕրվա տպումների և սկանավորումների հաշվետվությունը կցված է CSV ֆայլով։",
                     $"Date: {reportKey}\nThe daily print and scan report is attached as a CSV file.")
             };
-            message.To.Add(new MailAddress(_emailRecipient.Text.Trim()));
+            foreach (var recipient in ParseEmailRecipients(_emailRecipient.Text))
+                message.To.Add(new MailAddress(recipient));
             message.Attachments.Add(new Attachment(attachmentPath));
             using var client = new SmtpClient(_smtpHost.Text.Trim(), (int)_smtpPort.Value)
             {
@@ -3315,7 +3344,10 @@ internal sealed class MainForm : Form
                     $"Ամիս՝ {monthName}\nՏպված էջեր՝ {printedPages}\nՍկանավորված էջեր՝ {scannedPages}\nԱմբողջական հաշվետվությունը կցված է CSV ֆայլով։",
                     $"Month: {monthName}\nPrinted pages: {printedPages}\nScanned pages: {scannedPages}\nThe full report is attached as a CSV file.")
             };
-            message.To.Add(new MailAddress(_emailRecipient.Text.Trim()));
+            var recipients = ParseEmailRecipients(_emailRecipient.Text);
+            var recipientList = string.Join(", ", recipients);
+            foreach (var recipient in recipients)
+                message.To.Add(new MailAddress(recipient));
             message.Attachments.Add(new Attachment(attachmentPath) { Name = $"printer-monthly-report-{monthKey}.csv" });
             using var client = new SmtpClient(_smtpHost.Text.Trim(), (int)_smtpPort.Value)
             {
@@ -3349,8 +3381,8 @@ internal sealed class MainForm : Form
 
             if (showDialogs)
                 MessageBox.Show(this,
-                    AppText.Pick($"{monthKey} ամսվա հաշվետվությունն ուղարկվեց {_emailRecipient.Text.Trim()} հասցեին։",
-                        $"The {monthKey} report was sent to {_emailRecipient.Text.Trim()}."),
+                    AppText.Pick($"{monthKey} ամսվա հաշվետվությունն ուղարկվեց՝ {recipientList}։",
+                        $"The {monthKey} report was sent to: {recipientList}."),
                     AppText.Pick("Նամակն ուղարկվեց", "Email sent"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested) { }

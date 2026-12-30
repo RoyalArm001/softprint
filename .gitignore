@@ -28,3 +28,8 @@ Desktop.ini
 
 # Local scratch/capture files
 in
+
+# Portable copy packages and archives (contain local database/config — never commit)
+Mota-Printer-Full-*/
+*.zip
+*.mpmcfg
