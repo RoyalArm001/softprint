@@ -1496,7 +1496,17 @@ internal sealed class MonitorService : IDisposable
         catch { return ""; }
     }
 
-    public sealed record SupplyLevelItem(string Name, string Type, string ColorHint, int RawLevel, int MaxLevel, int? Percent);
+    public sealed record SupplyLevelItem(
+        string Name,
+        string Type,
+        string ColorHint,
+        int RawLevel,
+        int MaxLevel,
+        int? Percent,
+        string Code = "",
+        string PartCode = "");
+
+    public sealed record PaperTrayStatus(string Name, string PaperSize, string PaperType, string Level);
 
     public sealed record PrinterSupplySnapshot(
         string PrinterId,
@@ -1505,7 +1515,11 @@ internal sealed class MonitorService : IDisposable
         string PrinterType,
         string Model,
         string Source,
+        string PrinterStatus,
+        string ScannerStatus,
+        string OtherStatus,
         IReadOnlyList<SupplyLevelItem> Items,
+        IReadOnlyList<PaperTrayStatus> PaperTrays,
         IReadOnlyList<string> StateReasons,
         string? Note);
 
@@ -1519,7 +1533,8 @@ internal sealed class MonitorService : IDisposable
                 || string.IsNullOrWhiteSpace(config.Address))
             {
                 return new PrinterSupplySnapshot(
-                    config.Id, config.Name, config.Address, type, "", "—", [], [],
+                    config.Id, config.Name, config.Address, type, "", "—",
+                    AppText.Pick("Տեղական / USB", "Local / USB"), "—", "", [], [], [],
                     AppText.Pick(
                         "USB / Windows հերթի տպիչներից թանաքի մակարդակը ցանցով չի կարդացվում։",
                         "Ink/toner levels cannot be read over the network for USB / Windows-queue printers."));
@@ -1527,30 +1542,71 @@ internal sealed class MonitorService : IDisposable
 
             try
             {
+                // 1. Epson Product Status (exact Printer Status, Scanner Status, BK/Y/M/C/Maintenance Box, paper cassettes)
+                if (string.Equals(type, PrinterTypes.EpsonAmSeries, StringComparison.OrdinalIgnoreCase))
+                {
+                    var epson = await EpsonProductStatusClient.FetchAsync(_http, config.Address, cancellationToken);
+                    if (epson is not null)
+                    {
+                        var items = epson.Tanks.Select(t =>
+                            new SupplyLevelItem(t.Label, t.Type, t.ColorHex, t.Percent, 100, t.Percent, t.Code, t.PartCode)).ToList();
+                        var trays = epson.PaperTrays.Select(tr =>
+                            new PaperTrayStatus(tr.Name, tr.PaperSize, tr.PaperType, tr.Level)).ToList();
+                        return new PrinterSupplySnapshot(
+                            config.Id, config.Name, config.Address, type, epson.Model, "Epson Web Config",
+                            epson.PrinterStatus, epson.ScannerStatus, epson.OtherStatus,
+                            items, trays, [], null);
+                    }
+                }
+
+                // 2. IPP Get-Printer-Attributes (works across HP, Canon, Brother, Epson, Kyocera, Ricoh, Xerox...)
                 var ipp = await IppJobReader.ReadPrinterSuppliesAsync(_ippHttp, config.Address, cancellationToken);
                 if (ipp is not null && ipp.Markers.Count > 0)
                 {
                     var items = ipp.Markers.Select(m =>
                         new SupplyLevelItem(m.Name, m.Type, m.ColorHex, m.Level, m.MaxLevel, m.Percent)).ToList();
+                    var prStatus = ipp.StateReasons.Count > 0 ? string.Join(", ", ipp.StateReasons) : "Available.";
                     return new PrinterSupplySnapshot(
-                        config.Id, config.Name, config.Address, type, ipp.Model, "IPP", items, ipp.StateReasons, null);
+                        config.Id, config.Name, config.Address, type, ipp.Model, "IPP",
+                        prStatus, "—", "", items, [], ipp.StateReasons, null);
                 }
 
+                // 3. Universal SNMPv2c Printer-MIB fallback
                 var host = Uri.TryCreate(config.Address, UriKind.Absolute, out var uri) ? uri.Host : config.Address;
                 var snmpItems = await SnmpLiteClient.ReadSuppliesAsync(host, config.SnmpCommunity, cancellationToken);
                 if (snmpItems.Count > 0)
                 {
                     var items = snmpItems.Select(s =>
                         new SupplyLevelItem(s.Name, s.Type, s.ColorName, s.Level, s.MaxCapacity, s.Percent)).ToList();
+                    var prStatus = ipp?.StateReasons.Count > 0 ? string.Join(", ", ipp.StateReasons) : "Available.";
                     return new PrinterSupplySnapshot(
-                        config.Id, config.Name, config.Address, type, ipp?.Model ?? "", "SNMP", items, ipp?.StateReasons ?? [], null);
+                        config.Id, config.Name, config.Address, type, ipp?.Model ?? "", "SNMP",
+                        prStatus, "—", "", items, [], ipp?.StateReasons ?? [], null);
+                }
+
+                // 4. Last fallback: try Epson Product Status even if printer type was set to generic
+                if (!string.Equals(type, PrinterTypes.EpsonAmSeries, StringComparison.OrdinalIgnoreCase))
+                {
+                    var epsonFallback = await EpsonProductStatusClient.FetchAsync(_http, config.Address, cancellationToken);
+                    if (epsonFallback is not null)
+                    {
+                        var items = epsonFallback.Tanks.Select(t =>
+                            new SupplyLevelItem(t.Label, t.Type, t.ColorHex, t.Percent, 100, t.Percent, t.Code, t.PartCode)).ToList();
+                        var trays = epsonFallback.PaperTrays.Select(tr =>
+                            new PaperTrayStatus(tr.Name, tr.PaperSize, tr.PaperType, tr.Level)).ToList();
+                        return new PrinterSupplySnapshot(
+                            config.Id, config.Name, config.Address, type, epsonFallback.Model, "Epson Web Config",
+                            epsonFallback.PrinterStatus, epsonFallback.ScannerStatus, epsonFallback.OtherStatus,
+                            items, trays, [], null);
+                    }
                 }
 
                 return new PrinterSupplySnapshot(
-                    config.Id, config.Name, config.Address, type, ipp?.Model ?? "", "IPP/SNMP", [], ipp?.StateReasons ?? [],
+                    config.Id, config.Name, config.Address, type, ipp?.Model ?? "", "IPP/SNMP",
+                    "Unavailable.", "—", "", [], [], ipp?.StateReasons ?? [],
                     AppText.Pick(
-                        "Տպիչը չի փոխանցում թանաքի/տոների տոկոսը IPP կամ SNMP-ով։ Ստուգեք, որ SNMP-ն միացված է տպիչի կարգավորումներում։",
-                        "The printer did not report ink/toner levels over IPP or SNMP. Verify SNMP is enabled on the printer."));
+                        "Տպիչը չի փոխանցում թանաքի/տոների տոկոսը։ Ստուգեք կապը կամ SNMP/Web Config կարգավորումները։",
+                        "The printer did not report ink/toner levels. Check connectivity or SNMP/Web Config settings."));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -1559,7 +1615,8 @@ internal sealed class MonitorService : IDisposable
             catch (Exception ex)
             {
                 return new PrinterSupplySnapshot(
-                    config.Id, config.Name, config.Address, type, "", "Error", [], [], ex.Message);
+                    config.Id, config.Name, config.Address, type, "", "Error",
+                    "Offline", "—", "", [], [], [], ex.Message);
             }
         });
 

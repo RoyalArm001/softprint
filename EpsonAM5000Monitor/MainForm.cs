@@ -653,7 +653,7 @@ internal sealed class MainForm : Form
         {
             BackColor = Color.FromArgb(246, 248, 251),
             Padding = Padding.Empty
-        }, "3. Թանաք և տոներ", "3. Ink & Toner");
+        }, "3. Կարգավիճակ և թանաք", "3. Product Status");
         _suppliesPanel.Dock = DockStyle.Fill;
         _suppliesPanel.RefreshRequested += RefreshPrinterSuppliesAsync;
         page.Controls.Add(_suppliesPanel);

@@ -95,7 +95,7 @@ internal sealed class PrinterSuppliesPanel : UserControl
         _loading = loading;
         _refreshButton.Enabled = !loading;
         if (loading)
-            _lastUpdated.Text = AppText.Pick("Ստուգում եմ թանաքի և տոների մակարդակները…", "Checking ink and toner levels…");
+            _lastUpdated.Text = AppText.Pick("Ստուգում եմ տպիչների կարգավիճակը և թանաքը…", "Checking Product Status and ink levels…");
     }
 
     public void SetSnapshots(IReadOnlyList<MonitorService.PrinterSupplySnapshot> snapshots, DateTime checkedAt)
@@ -109,8 +109,8 @@ internal sealed class PrinterSuppliesPanel : UserControl
 
     public void ApplyLanguage()
     {
-        _title.Text = AppText.Pick("Թանաքի, տոների և սպառման նյութերի մակարդակ", "Ink, toner and supplies status");
-        _refreshButton.Text = AppText.Pick("Թարմացնել մակարդակները", "Refresh levels");
+        _title.Text = AppText.Pick("Տպիչների կարգավիճակ և թանաք / նյութեր (Product Status)", "Product Status — ink & supplies");
+        _refreshButton.Text = AppText.Pick("Թարմացնել հիմա", "Refresh");
         Render();
     }
 
@@ -119,8 +119,8 @@ internal sealed class PrinterSuppliesPanel : UserControl
         if (!_loading)
         {
             _lastUpdated.Text = _checkedAt is { } ts
-                ? AppText.Pick($"Վերջին ստուգումը՝ {ts:HH:mm:ss} (ավտոմատ ստուգում է մեկնարկին և ամեն թարմացման ժամանակ)", $"Last checked: {ts:HH:mm:ss}")
-                : AppText.Pick("Սեղմեք «Թարմացնել մակարդակները»՝ ստուգելու համար։", "Click Refresh levels to check supplies.");
+                ? AppText.Pick($"Վերջին ստուգումը՝ {ts:HH:mm:ss}", $"Last checked: {ts:HH:mm:ss}")
+                : AppText.Pick("Սեղմեք «Թարմացնել հիմա»՝ ստուգելու համար։", "Click Refresh to load Product Status.");
         }
 
         var allItems = _snapshots.SelectMany(s => s.Items).ToList();
@@ -129,7 +129,7 @@ internal sealed class PrinterSuppliesPanel : UserControl
         var ok = allItems.Count(i => (i.Percent is > 20) || (i.Percent is null && i.RawLevel == -3));
 
         _summary.Text = _snapshots.Count == 0
-            ? AppText.Pick("Տվյալները դեռ չեն ստուգվել։", "Supply levels have not been checked yet.")
+            ? AppText.Pick("Տվյալները դեռ չեն ստուգվել։", "Product Status has not been loaded yet.")
             : AppText.Pick(
                 $"Տպիչներ՝ {_snapshots.Count}  •  Նորմալ՝ {ok}  •  Քիչ է (≤20%)՝ {low}  •  Վերջանում է / դատարկ (≤10%)՝ {critical}",
                 $"Printers: {_snapshots.Count}  •  OK: {ok}  •  Low (≤20%): {low}  •  Critical / empty (≤10%): {critical}");
@@ -142,20 +142,34 @@ internal sealed class PrinterSuppliesPanel : UserControl
             old.Dispose();
         }
 
-        var cardWidth = Math.Max(LogicalToDeviceUnits(380), Math.Min(LogicalToDeviceUnits(520), Math.Max(LogicalToDeviceUnits(380), _cardsPanel.ClientSize.Width - LogicalToDeviceUnits(28))));
+        var cardWidth = ComputeCardWidth();
         foreach (var snapshot in _snapshots)
             _cardsPanel.Controls.Add(BuildPrinterCard(snapshot, cardWidth));
 
         _cardsPanel.ResumeLayout(true);
     }
 
+    private int ComputeCardWidth()
+    {
+        var minW = LogicalToDeviceUnits(480);
+        var maxW = LogicalToDeviceUnits(780);
+        var avail = Math.Max(minW, _cardsPanel.ClientSize.Width - LogicalToDeviceUnits(28));
+        if (avail >= LogicalToDeviceUnits(1060))
+            return Math.Min(maxW, (avail - LogicalToDeviceUnits(18)) / 2);
+        return Math.Min(maxW, avail);
+    }
+
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
         if (_cardsPanel.Controls.Count == 0) return;
-        var cardWidth = Math.Max(LogicalToDeviceUnits(380), Math.Min(LogicalToDeviceUnits(520), Math.Max(LogicalToDeviceUnits(380), _cardsPanel.ClientSize.Width - LogicalToDeviceUnits(28))));
+        var cardWidth = ComputeCardWidth();
         foreach (Control card in _cardsPanel.Controls)
+        {
+            card.MinimumSize = new Size(cardWidth, 0);
+            card.MaximumSize = new Size(cardWidth, 0);
             card.Width = cardWidth;
+        }
     }
 
     private Control BuildPrinterCard(MonitorService.PrinterSupplySnapshot snapshot, int cardWidth)
@@ -163,11 +177,13 @@ internal sealed class PrinterSuppliesPanel : UserControl
         var card = new Panel
         {
             Width = cardWidth,
+            MinimumSize = new Size(cardWidth, 0),
+            MaximumSize = new Size(cardWidth, 0),
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Color.White,
             BorderStyle = BorderStyle.FixedSingle,
-            Padding = new Padding(14, 12, 14, 12),
+            Padding = new Padding(16, 14, 16, 14),
             Margin = new Padding(0, 0, 14, 14)
         };
 
@@ -181,44 +197,93 @@ internal sealed class PrinterSuppliesPanel : UserControl
         };
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
-        var header = new Label
+        // Product Status header bar (blue left accent bar, matching Epson style!)
+        var headerRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            Margin = new Padding(0, 0, 0, 8),
+            BackColor = Color.Transparent
+        };
+        headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        headerRow.Controls.Add(new Panel
+        {
+            Width = LogicalToDeviceUnits(5),
+            Height = LogicalToDeviceUnits(38),
+            BackColor = Color.FromArgb(0, 64, 196),
+            Margin = new Padding(0, 2, 10, 0)
+        }, 0, 0);
+        var titleStack = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, Margin = Padding.Empty };
+        titleStack.Controls.Add(new Label
         {
             AutoSize = true,
-            Dock = DockStyle.Top,
-            Font = new Font("Segoe UI", 11, FontStyle.Bold),
-            ForeColor = Color.FromArgb(35, 84, 135),
+            Font = new Font("Segoe UI", 12, FontStyle.Bold),
+            ForeColor = Color.FromArgb(24, 48, 86),
             Text = string.IsNullOrWhiteSpace(snapshot.Model)
                 ? snapshot.PrinterName
-                : $"{snapshot.PrinterName}  ({snapshot.Model})",
-            Margin = new Padding(0, 0, 0, 2)
-        };
-        body.Controls.Add(header);
-
-        var meta = new Label
+                : $"{snapshot.PrinterName}  —  {snapshot.Model}"
+        });
+        titleStack.Controls.Add(new Label
         {
             AutoSize = true,
-            Dock = DockStyle.Top,
             ForeColor = Color.DimGray,
-            Text = $"{snapshot.Address}  •  {MonitorService.FormatPrinterType(snapshot.PrinterType)}  •  {AppText.Pick("Աղբյուր՝", "Source:")} {snapshot.Source}",
-            Margin = new Padding(0, 0, 0, 8)
+            Text = $"{(string.IsNullOrWhiteSpace(snapshot.Address) ? "USB / Local" : snapshot.Address)}  •  {MonitorService.FormatPrinterType(snapshot.PrinterType)}  •  {snapshot.Source}"
+        });
+        headerRow.Controls.Add(titleStack, 1, 0);
+        body.Controls.Add(headerRow);
+
+        // Printer Status & Scanner Status framed boxes (matches the screenshot!)
+        var statusFrame = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            Margin = new Padding(0, 0, 0, 10),
+            BackColor = Color.Transparent
         };
-        body.Controls.Add(meta);
+        statusFrame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+        statusFrame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+        statusFrame.Controls.Add(CreateStatusBox(
+            AppText.Pick("Տպիչի կարգավիճակ (Printer Status)", "Printer Status"),
+            LocalizeDeviceStatus(snapshot.PrinterStatus)), 0, 0);
+        statusFrame.Controls.Add(CreateStatusBox(
+            AppText.Pick("Սկաների կարգավիճակ (Scanner Status)", "Scanner Status"),
+            LocalizeDeviceStatus(snapshot.ScannerStatus)), 1, 0);
+        body.Controls.Add(statusFrame);
+
+        if (!string.IsNullOrWhiteSpace(snapshot.OtherStatus))
+        {
+            body.Controls.Add(new Label
+            {
+                AutoSize = true,
+                Dock = DockStyle.Top,
+                ForeColor = Color.FromArgb(145, 50, 20),
+                BackColor = Color.FromArgb(255, 244, 224),
+                Padding = new Padding(10, 6, 10, 6),
+                Margin = new Padding(0, 0, 0, 10),
+                Text = "⚠ " + snapshot.OtherStatus
+            });
+        }
 
         if (snapshot.StateReasons.Count > 0)
         {
-            var alert = new Label
+            body.Controls.Add(new Label
             {
                 AutoSize = true,
                 Dock = DockStyle.Top,
                 ForeColor = Color.FromArgb(160, 45, 30),
                 BackColor = Color.FromArgb(255, 241, 240),
-                Padding = new Padding(8, 5, 8, 5),
-                Margin = new Padding(0, 0, 0, 8),
+                Padding = new Padding(10, 6, 10, 6),
+                Margin = new Padding(0, 0, 0, 10),
                 Text = "⚠ " + string.Join(", ", snapshot.StateReasons)
-            };
-            body.Controls.Add(alert);
+            });
         }
 
+        // Vertical Ink Tank Gauges box (exact BK, Y, M, C, Maintenance Box layout!)
         if (snapshot.Items.Count == 0)
         {
             body.Controls.Add(new Label
@@ -228,37 +293,160 @@ internal sealed class PrinterSuppliesPanel : UserControl
                 ForeColor = Color.DimGray,
                 Margin = new Padding(0, 4, 0, 4),
                 Text = snapshot.Note ?? AppText.Pick(
-                    "Այս տպիչից թանաքի/տոների մակարդակի տվյալ հասանելի չէ (ստուգեք IPP/SNMP կամ ցանցային կապը)։",
-                    "No ink/toner level data was reported by this printer (check IPP/SNMP or network connectivity).")
+                    "Այս տպիչից թանաքի/նյութի մակարդակի տվյալ հասանելի չէ։",
+                    "No ink/supply level data was reported by this printer.")
             });
         }
         else
         {
+            var tankBox = new Panel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.White,
+                Padding = new Padding(12, 10, 12, 10),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            var tankRow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                BackColor = Color.Transparent,
+                Margin = Padding.Empty
+            };
             foreach (var item in snapshot.Items)
-                body.Controls.Add(new SupplyMeterRow(item) { Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 8) });
+                tankRow.Controls.Add(new VerticalTankGauge(item));
+            tankBox.Controls.Add(tankRow);
+            body.Controls.Add(tankBox);
+        }
+
+        // Paper Cassettes / Trays summary (when available from Epson Product Status!)
+        if (snapshot.PaperTrays.Count > 0)
+        {
+            var trayRow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = Padding.Empty,
+                BackColor = Color.Transparent
+            };
+            foreach (var tray in snapshot.PaperTrays)
+            {
+                var lvlLower = tray.Level.ToLowerInvariant();
+                var isEmpty = lvlLower.Contains("empty") || lvlLower.Contains("none");
+                var isLow = lvlLower.Contains("low");
+                var bg = isEmpty ? Color.FromArgb(254, 226, 226) : isLow ? Color.FromArgb(255, 243, 205) : Color.FromArgb(236, 245, 252);
+                var fg = isEmpty ? Color.Firebrick : isLow ? Color.FromArgb(148, 92, 0) : Color.FromArgb(40, 62, 88);
+                var shortSize = tray.PaperSize.Replace("Auto(", "").Replace(")", "").Replace("Horizontal", "H");
+                var lvlText = string.IsNullOrWhiteSpace(tray.Level) ? "" : " · " + LocalizePaperLevel(tray.Level);
+                trayRow.Controls.Add(new Label
+                {
+                    AutoSize = true,
+                    Text = $"{LocalizeTrayName(tray.Name)}: {shortSize}{lvlText}",
+                    BackColor = bg,
+                    ForeColor = fg,
+                    BorderStyle = BorderStyle.FixedSingle,
+                    Padding = new Padding(8, 3, 8, 3),
+                    Margin = new Padding(0, 0, 8, 6),
+                    Font = new Font("Segoe UI", 8.5f, isLow || isEmpty ? FontStyle.Bold : FontStyle.Regular)
+                });
+            }
+            body.Controls.Add(trayRow);
         }
 
         card.Controls.Add(body);
         return card;
     }
 
-    private sealed class SupplyMeterRow : Panel
+    private static GroupBox CreateStatusBox(string title, string value)
+    {
+        var lower = value.ToLowerInvariant();
+        var isOk = lower.Contains("available") || lower.Contains("հասանելի") || lower.Contains("ready") || lower.Contains("online");
+        var isOffline = lower.Contains("offline") || lower.Contains("error") || lower.Contains("unavailable") || lower.Contains("անհասանելի") || lower.Contains("օֆլայն");
+        var color = isOffline ? Color.Firebrick : isOk ? Color.FromArgb(22, 118, 68) : Color.FromArgb(45, 55, 68);
+
+        var group = new GroupBox
+        {
+            Text = title,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(160, 56),
+            Padding = new Padding(10, 6, 10, 8),
+            Margin = new Padding(0, 0, 8, 0),
+            ForeColor = Color.FromArgb(72, 84, 98),
+            Font = new Font("Segoe UI", 9f)
+        };
+        group.Controls.Add(new Label
+        {
+            AutoSize = true,
+            Dock = DockStyle.Top,
+            Text = string.IsNullOrWhiteSpace(value) ? "—" : value,
+            ForeColor = color,
+            Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+            Margin = new Padding(0, 2, 0, 0)
+        });
+        return group;
+    }
+
+    private static string LocalizeDeviceStatus(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed) || trimmed == "—") return "—";
+        if (trimmed.Equals("Available.", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("Available", StringComparison.OrdinalIgnoreCase))
+            return AppText.Pick("Հասանելի է։", "Available.");
+        if (trimmed.Equals("Unavailable.", StringComparison.OrdinalIgnoreCase))
+            return AppText.Pick("Անհասանելի է։", "Unavailable.");
+        if (trimmed.Equals("Offline", StringComparison.OrdinalIgnoreCase))
+            return AppText.Pick("Օֆլայն", "Offline");
+        return trimmed;
+    }
+
+    private static string LocalizePaperLevel(string raw) => raw.Trim().ToLowerInvariant() switch
+    {
+        "full" => AppText.Pick("Լիքն է", "Full"),
+        "low" => AppText.Pick("Քիչ է", "Low"),
+        "empty" => AppText.Pick("Դատարկ է", "Empty"),
+        "ok" => AppText.Pick("Նորմալ", "OK"),
+        _ => raw.Trim()
+    };
+
+    private static string LocalizeTrayName(string raw)
+    {
+        if (AppText.IsEnglish) return raw;
+        if (raw.StartsWith("Cassette ", StringComparison.OrdinalIgnoreCase))
+            return "Թղթի դարակ " + raw["Cassette ".Length..];
+        if (raw.Equals("Paper Tray", StringComparison.OrdinalIgnoreCase))
+            return "Հետևի դարակ";
+        return raw;
+    }
+
+    private sealed class VerticalTankGauge : Panel
     {
         private readonly MonitorService.SupplyLevelItem _item;
 
-        public SupplyMeterRow(MonitorService.SupplyLevelItem item)
+        public VerticalTankGauge(MonitorService.SupplyLevelItem item)
         {
             _item = item;
-            Height = 46;
-            BackColor = Color.Transparent;
+            Size = new Size(88, 128);
+            Margin = new Padding(0, 0, 12, 4);
+            BackColor = Color.White;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e);
-            var h = LogicalToDeviceUnits(48);
-            if (Height != h) Height = h;
+            var target = new Size(LogicalToDeviceUnits(90), LogicalToDeviceUnits(134));
+            if (Size != target) Size = target;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -271,91 +459,107 @@ internal sealed class PrinterSuppliesPanel : UserControl
             var scale = Math.Max(1f, DeviceDpi / 96f);
             int Px(int v) => (int)Math.Round(v * scale);
 
-            var swatchSize = Px(12);
-            var inkColor = ResolveInkColor(_item.ColorHint, _item.Name);
-            using (var swatchBrush = new SolidBrush(inkColor))
-                g.FillEllipse(swatchBrush, 0, Px(4), swatchSize, swatchSize);
-            using (var swatchBorder = new Pen(Color.FromArgb(140, 150, 160), 1f))
-                g.DrawEllipse(swatchBorder, 0, Px(4), swatchSize, swatchSize);
-
-            var labelText = $"{_item.Name}  ({FormatSupplyType(_item.Type)})";
-            var badgeText = FormatStatusBadge(_item);
+            var pctText = _item.Percent is { } pct
+                ? $"{pct}%"
+                : (_item.RawLevel == -3 ? AppText.Pick("OK", "OK") : "?");
             var isCritical = _item.Percent is <= 10;
             var isLow = _item.Percent is > 10 and <= 20;
-            var badgeColor = isCritical ? Color.Firebrick : isLow ? Color.FromArgb(180, 105, 0) : Color.FromArgb(27, 125, 74);
+            var isMaintBox = _item.Type.Equals("waste-ink", StringComparison.OrdinalIgnoreCase)
+                             || _item.Type.Equals("waste-toner", StringComparison.OrdinalIgnoreCase)
+                             || _item.Code.Equals("MB", StringComparison.OrdinalIgnoreCase);
 
-            var badgeFont = new Font(Font.FontFamily, Font.Size, FontStyle.Bold);
-            using (badgeFont)
+            var pctColor = isCritical ? Color.Firebrick : isLow ? Color.FromArgb(190, 105, 0) : Color.FromArgb(40, 50, 62);
+            using (var pctFont = new Font(Font.FontFamily, 9.5f, FontStyle.Bold))
             {
-                var badgeSize = TextRenderer.MeasureText(badgeText, badgeFont);
-                var labelRect = new Rectangle(swatchSize + Px(8), 0, Math.Max(40, Width - swatchSize - badgeSize.Width - Px(18)), Px(22));
-                var badgeRect = new Rectangle(Width - badgeSize.Width - Px(2), 0, badgeSize.Width + Px(2), Px(22));
-                TextRenderer.DrawText(g, labelText, Font, labelRect, Color.FromArgb(40, 50, 62),
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                TextRenderer.DrawText(g, badgeText, badgeFont, badgeRect, badgeColor,
-                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+                TextRenderer.DrawText(g, pctText, pctFont, new Rectangle(0, 0, Width, Px(20)), pctColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
 
-            var barRect = new Rectangle(0, Px(24), Math.Max(20, Width - Px(2)), Px(16));
-            using (var trackBrush = new SolidBrush(Color.FromArgb(232, 237, 243)))
-                g.FillRectangle(trackBrush, barRect);
+            // Vertical cartridge tank rectangle (matching Epson Product Status visual!)
+            var tankW = Px(28);
+            var tankH = Px(68);
+            var tankX = (Width - tankW) / 2;
+            var tankY = Px(22);
+            var tankRect = new Rectangle(tankX, tankY, tankW, tankH);
+
+            using (var whiteBg = new SolidBrush(Color.White))
+                g.FillRectangle(whiteBg, tankRect);
 
             var fraction = _item.Percent is { } p ? p / 100f : (_item.RawLevel == -3 ? 0.65f : 0f);
             if (fraction > 0f)
             {
-                var fillWidth = Math.Max(Px(4), (int)Math.Round(barRect.Width * fraction));
-                var fillColor = isCritical
-                    ? Color.FromArgb(220, 60, 60)
-                    : isLow
-                        ? Color.FromArgb(235, 160, 40)
-                        : inkColor == Color.FromArgb(250, 204, 21) ? Color.FromArgb(245, 196, 0) : inkColor;
-                var fillRect = new Rectangle(barRect.X, barRect.Y, Math.Min(barRect.Width, fillWidth), barRect.Height);
+                var fillH = Math.Max(Px(2), (int)Math.Round(tankH * fraction));
+                var fillRect = new Rectangle(tankX + 1, tankY + tankH - fillH, tankW - 1, fillH);
+                var fillColor = ResolveInkColor(_item.ColorHint, _item.Name, isMaintBox);
                 using var fillBrush = new SolidBrush(fillColor);
                 g.FillRectangle(fillBrush, fillRect);
             }
 
-            var borderColor = isCritical ? Color.Firebrick : isLow ? Color.FromArgb(217, 139, 20) : Color.FromArgb(200, 210, 222);
-            using (var borderPen = new Pen(borderColor, isCritical || isLow ? 1.5f : 1f))
-                g.DrawRectangle(borderPen, barRect);
-        }
+            var borderColor = isCritical ? Color.Firebrick : isLow ? Color.FromArgb(217, 139, 20) : Color.FromArgb(80, 88, 96);
+            using (var borderPen = new Pen(borderColor, isCritical || isLow ? 2f : 1.3f))
+                g.DrawRectangle(borderPen, tankRect);
 
-        private static string FormatStatusBadge(MonitorService.SupplyLevelItem item)
-        {
-            if (item.Percent is { } pct)
+            // Bottom label: BK / Y / M / C or Maintenance Box icon + short name + cartridge code (T08G1 / C9371)
+            var labelTop = tankY + tankH + Px(4);
+            if (isMaintBox)
             {
-                if (pct == 0) return AppText.Pick("0% · Դատարկ!", "0% · Empty!");
-                if (pct <= 10) return AppText.Pick($"{pct}% · Շուտով վերջանում է", $"{pct}% · Critical");
-                if (pct <= 20) return AppText.Pick($"{pct}% · Քիչ է", $"{pct}% · Low");
-                return $"{pct}%";
+                // Draw crisp little maintenance box / waste drop icon
+                var ix = Width / 2;
+                var iy = labelTop + Px(2);
+                using var iconPen = new Pen(Color.FromArgb(40, 48, 56), Math.Max(1.3f, 1.3f * scale));
+                g.DrawLines(iconPen, [
+                    new Point(ix - Px(8), iy + Px(7)),
+                    new Point(ix - Px(8), iy + Px(14)),
+                    new Point(ix + Px(8), iy + Px(14)),
+                    new Point(ix + Px(8), iy + Px(7))
+                ]);
+                using var dropBrush = new SolidBrush(Color.FromArgb(99, 99, 17));
+                using var dropPath = new GraphicsPath();
+                dropPath.AddPolygon([
+                    new Point(ix, iy),
+                    new Point(ix - Px(4), iy + Px(8)),
+                    new Point(ix + Px(4), iy + Px(8))
+                ]);
+                g.FillPath(dropBrush, dropPath);
+                g.FillEllipse(dropBrush, ix - Px(4), iy + Px(6), Px(8), Px(6));
             }
-            return item.RawLevel == -3
-                ? AppText.Pick("Բավարար", "OK")
-                : AppText.Pick("Անհայտ", "Unknown");
+            else
+            {
+                var shortCode = !string.IsNullOrWhiteSpace(_item.Code)
+                    ? _item.Code
+                    : _item.Name.Length > 8 ? _item.Name[..7] + "…" : _item.Name;
+                using var codeFont = new Font(Font.FontFamily, 9f, FontStyle.Bold);
+                TextRenderer.DrawText(g, shortCode, codeFont, new Rectangle(0, labelTop, Width, Px(18)), Color.FromArgb(25, 32, 40),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+
+            if (!string.IsNullOrWhiteSpace(_item.PartCode))
+            {
+                using var partFont = new Font(Font.FontFamily, 7.5f, FontStyle.Regular);
+                TextRenderer.DrawText(g, _item.PartCode, partFont, new Rectangle(0, labelTop + Px(18), Width, Px(16)), Color.DimGray,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+            else if (isMaintBox)
+            {
+                using var partFont = new Font(Font.FontFamily, 7.2f, FontStyle.Regular);
+                TextRenderer.DrawText(g, AppText.Pick("Թափոն", "Maint."), partFont, new Rectangle(0, labelTop + Px(18), Width, Px(16)), Color.DimGray,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
         }
 
-        private static string FormatSupplyType(string type) => type.ToLowerInvariant() switch
-        {
-            "toner" or "toner-cartridge" => AppText.Pick("Տոներ", "Toner"),
-            "ink" or "ink-cartridge" or "ink-ribbon" => AppText.Pick("Թանաք", "Ink"),
-            "waste-toner" or "waste-ink" => AppText.Pick("Թափոնի տուփ", "Waste / Maint."),
-            "opc" or "drum" => AppText.Pick("Թմբուկ (OPC)", "Drum (OPC)"),
-            "fuser" => AppText.Pick("Վառարան (Fuser)", "Fuser"),
-            _ => AppText.Pick("Սպառման նյութ", "Supply")
-        };
-
-        private static Color ResolveInkColor(string hint, string name)
+        private static Color ResolveInkColor(string hint, string name, bool isMaintBox)
         {
             var text = $"{hint} {name}".ToLowerInvariant();
-            if (text.StartsWith('#') && text.Length >= 7)
+            if (!string.IsNullOrWhiteSpace(hint) && hint.StartsWith('#') && hint.Length >= 7)
             {
-                try { return ColorTranslator.FromHtml(text[..7]); }
+                try { return ColorTranslator.FromHtml(hint[..7]); }
                 catch { }
             }
-            if (text.Contains("cyan") || text.Contains("երկնագույն")) return Color.FromArgb(0, 166, 224);
-            if (text.Contains("magenta") || text.Contains("մանուշակ") || text.Contains("կարմրաման")) return Color.FromArgb(217, 30, 120);
-            if (text.Contains("yellow") || text.Contains("դեղին")) return Color.FromArgb(250, 204, 21);
-            if (text.Contains("black") || text.Contains("սև")) return Color.FromArgb(35, 42, 50);
-            if (text.Contains("waste") || text.Contains("maint")) return Color.FromArgb(110, 118, 129);
+            if (isMaintBox) return Color.FromArgb(99, 99, 17);
+            if (text.Contains("cyan") || text.Contains("երկնագույն")) return Color.FromArgb(0, 174, 239);
+            if (text.Contains("magenta") || text.Contains("մանուշակ")) return Color.FromArgb(237, 0, 140);
+            if (text.Contains("yellow") || text.Contains("դեղին")) return Color.FromArgb(255, 242, 0);
+            if (text.Contains("black") || text.Contains("սև")) return Color.FromArgb(18, 22, 26);
             return Color.FromArgb(59, 130, 246);
         }
     }
