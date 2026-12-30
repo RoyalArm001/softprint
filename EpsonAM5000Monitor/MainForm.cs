@@ -84,7 +84,9 @@ internal sealed class MainForm : Form
     private string _emailLoginState = "unchecked";
     private int _emailLoginGeneration;
     private string _lastEmailReportDate = "";
+    private string _lastEmailMonthlyReport = "";
     private DateTime _lastEmailAttemptAt = DateTime.MinValue;
+    private DateTime _lastMonthlyEmailAttemptAt = DateTime.MinValue;
     private List<string> _reportTimes = ["09:00", "12:00", "15:00", "18:00"];
     private string _lastReportShownMinute = "";
     private string _lastMonthlyOpened = "";
@@ -193,6 +195,7 @@ internal sealed class MainForm : Form
         _updateToken.Text = UnprotectPassword(savedSettings.ProtectedUpdateToken);
         _emailSendTime.Value = DateTime.Today.Add(ParseClock(savedSettings.EmailSendTime, "09:00"));
         _lastEmailReportDate = savedSettings.LastEmailReportDate;
+        _lastEmailMonthlyReport = savedSettings.LastEmailMonthlyReport;
         _lastUpdateCheckDate = savedSettings.LastUpdateCheckDate;
         _lastUpdateCheckUtc = savedSettings.LastUpdateCheckUtc;
         if (DateTime.TryParse(_lastUpdateCheckUtc, System.Globalization.CultureInfo.InvariantCulture,
@@ -605,7 +608,7 @@ internal sealed class MainForm : Form
         {
             Location = new Point(20, 496), Size = new Size(400, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold)
         }, "Օրական հաշվետվություն էլ․ փոստով", "Daily email report"));
-        BindText(_emailEnabled, "Ուղարկել ամեն օր", "Send daily");
+        BindText(_emailEnabled, "Ուղարկել ամեն օր և ամսվա ավարտին", "Send daily and after month-end");
         _emailEnabled.AutoSize = true;
         _emailEnabled.Location = new Point(22, 524);
         page.Controls.Add(_emailEnabled);
@@ -922,6 +925,7 @@ internal sealed class MainForm : Form
             EmailRecipient = _emailRecipient.Text.Trim(),
             EmailSendTime = _emailSendTime.Value.ToString("HH:mm"),
             LastEmailReportDate = _lastEmailReportDate,
+            LastEmailMonthlyReport = _lastEmailMonthlyReport,
             UpdateUrl = _updateUrl.Text.Trim(),
             ProtectedUpdateToken = ProtectPassword(_updateToken.Text.Trim()),
             LastUpdateCheckDate = _lastUpdateCheckDate,
@@ -1003,6 +1007,8 @@ internal sealed class MainForm : Form
             await CheckNightlyUpdateAsync(now);
             if (_updateInProgress || IsDisposed || Disposing) return;
             await TrySendDailyEmailAsync(now);
+            if (IsDisposed || Disposing) return;
+            await TrySendMonthlyEmailAsync(now);
             if (IsDisposed || Disposing) return;
             var monthKey = now.ToString("yyyy-MM");
             if (now.Day == DateTime.DaysInMonth(now.Year, now.Month)
@@ -1580,6 +1586,7 @@ internal sealed class MainForm : Form
         public string EmailRecipient { get; set; } = "";
         public string EmailSendTime { get; set; } = "09:00";
         public string LastEmailReportDate { get; set; } = "";
+        public string LastEmailMonthlyReport { get; set; } = "";
         public string UpdateUrl { get; set; } = "";
         public string ProtectedUpdateToken { get; set; } = "";
         public string LastUpdateCheckDate { get; set; } = "";
@@ -1640,6 +1647,20 @@ internal sealed class MainForm : Form
             {
                 var settings = LoadPreferences();
                 settings.LastEmailReportDate = reportKey;
+                WritePreferencesAtomic(settings);
+            }
+        }
+        catch { }
+    }
+
+    private static void SaveMonthlyEmailSent(string monthKey)
+    {
+        try
+        {
+            lock (_preferencesLock)
+            {
+                var settings = LoadPreferences();
+                settings.LastEmailMonthlyReport = monthKey;
                 WritePreferencesAtomic(settings);
             }
         }
@@ -2182,6 +2203,54 @@ internal sealed class MainForm : Form
         }
     }
 
+    private async Task TrySendMonthlyEmailAsync(DateTime now)
+    {
+        if (!_emailEnabled.Checked || _emailSending) return;
+        var currentMonthStart = new DateTime(now.Year, now.Month, 1);
+        var previousMonth = currentMonthStart.AddMonths(-1);
+        var previousMonthKey = previousMonth.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
+
+        if (now.Day == 1 && now.TimeOfDay < _emailSendTime.Value.TimeOfDay) return;
+        if (string.Equals(_lastEmailMonthlyReport, previousMonthKey, StringComparison.Ordinal)) return;
+
+        // Avoid resending a completed month that was already archived before this feature was added.
+        if (string.IsNullOrWhiteSpace(_lastEmailMonthlyReport))
+        {
+            var archivedPath = Path.Combine(
+                AppStorage.DirectoryPath,
+                "SentReports",
+                previousMonth.ToString("yyyy"),
+                previousMonth.ToString("MM"),
+                $"printer-monthly-report-{previousMonthKey}.csv");
+            if (File.Exists(archivedPath))
+            {
+                _lastEmailMonthlyReport = previousMonthKey;
+                SaveMonthlyEmailSent(previousMonthKey);
+                return;
+            }
+        }
+
+        if (now - _lastMonthlyEmailAttemptAt < TimeSpan.FromMinutes(10)) return;
+        _lastMonthlyEmailAttemptAt = now;
+
+        if (string.IsNullOrWhiteSpace(_smtpHost.Text) || string.IsNullOrWhiteSpace(_smtpUser.Text)
+            || string.IsNullOrWhiteSpace(_smtpPassword.Text) || string.IsNullOrWhiteSpace(_emailRecipient.Text))
+        {
+            _status.Text = AppText.Pick(
+                "Ամսական էլ․ փոստի ուղարկման համար լրացրեք SMTP մուտքի և ստացողի տվյալները։",
+                "Complete SMTP login and recipient details to send the monthly report email.");
+            return;
+        }
+
+        if (!await VerifyEmailLoginAsync(showResult: false))
+        {
+            _lastMonthlyEmailAttemptAt = DateTime.Now;
+            return;
+        }
+
+        await SendMonthlyReportEmailCoreAsync(previousMonth, showDialogs: false);
+    }
+
     private async Task SendSelectedMonthEmailAsync()
     {
         if (_emailSending)
@@ -2203,21 +2272,38 @@ internal sealed class MainForm : Form
             return;
         }
 
+        await SendMonthlyReportEmailCoreAsync(month, showDialogs: true);
+    }
+
+    private async Task SendMonthlyReportEmailCoreAsync(DateTime month, bool showDialogs)
+    {
+        if (_emailSending) return;
         _emailSending = true;
         string? attachmentPath = null;
+        var monthKey = month.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
         try
         {
-            if (!_emailLoginVerified && !await VerifyEmailLoginAsync(showResult: true)) return;
-            PersistPreferences();
+            if (showDialogs)
+            {
+                if (!_emailLoginVerified && !await VerifyEmailLoginAsync(showResult: true)) return;
+                PersistPreferences();
+            }
 
-            var monthKey = month.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
             var rows = _monitor.GetMonthlyReportItems().Where(item => item.Month == monthKey).ToList();
             if (rows.Count == 0)
             {
-                MessageBox.Show(this,
-                    AppText.Pick("Ընտրված ամսվա համար հաշվետվության տվյալներ չկան։", "There is no report data for the selected month."),
-                    AppText.Pick("Տվյալներ չկան", "No data"),
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (showDialogs)
+                {
+                    MessageBox.Show(this,
+                        AppText.Pick("Ընտրված ամսվա համար հաշվետվության տվյալներ չկան։", "There is no report data for the selected month."),
+                        AppText.Pick("Տվյալներ չկան", "No data"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else
+                {
+                    _lastEmailMonthlyReport = monthKey;
+                    SaveMonthlyEmailSent(monthKey);
+                }
                 return;
             }
 
@@ -2248,6 +2334,14 @@ internal sealed class MainForm : Form
             await client.SendMailAsync(message, _lifetimeCts.Token);
             if (IsDisposed || Disposing) return;
 
+            var currentMonthStart = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1);
+            if (new DateTime(month.Year, month.Month, 1) < currentMonthStart
+                && string.CompareOrdinal(monthKey, _lastEmailMonthlyReport) >= 0)
+            {
+                _lastEmailMonthlyReport = monthKey;
+                SaveMonthlyEmailSent(monthKey);
+            }
+
             try
             {
                 var archivePath = AppStorage.ArchiveSentMonthlyReport(attachmentPath, month);
@@ -2260,18 +2354,26 @@ internal sealed class MainForm : Form
                     $"Email sent, but the report could not be archived: {archiveError.Message}");
             }
 
-            MessageBox.Show(this,
-                AppText.Pick($"{monthKey} ամսվա հաշվետվությունն ուղարկվեց { _emailRecipient.Text.Trim() } հասցեին։",
-                    $"The {monthKey} report was sent to {_emailRecipient.Text.Trim()}."),
-                AppText.Pick("Նամակն ուղարկվեց", "Email sent"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (showDialogs)
+                MessageBox.Show(this,
+                    AppText.Pick($"{monthKey} ամսվա հաշվետվությունն ուղարկվեց {_emailRecipient.Text.Trim()} հասցեին։",
+                        $"The {monthKey} report was sent to {_emailRecipient.Text.Trim()}."),
+                    AppText.Pick("Նամակն ուղարկվեց", "Email sent"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested) { }
         catch (Exception ex)
         {
             if (!IsDisposed && !Disposing)
-                MessageBox.Show(this,
-                    AppText.Pick($"Հաշվետվությունը չուղարկվեց։\n{DescribeEmailError(ex)}", $"The report could not be sent.\n{DescribeEmailError(ex)}"),
-                    AppText.Pick("Email-ի սխալ", "Email error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            {
+                if (showDialogs)
+                    MessageBox.Show(this,
+                        AppText.Pick($"Հաշվետվությունը չուղարկվեց։\n{DescribeEmailError(ex)}", $"The report could not be sent.\n{DescribeEmailError(ex)}"),
+                        AppText.Pick("Էլ․ փոստի սխալ", "Email error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                else
+                    _status.Text = AppText.Pick(
+                        $"Ամսական նամակը չուղարկվեց ({monthKey})․ {ex.Message}։ Կրկին կփորձեմ 10 րոպեից։",
+                        $"Monthly email failed ({monthKey}): {ex.Message}. Will retry in 10 minutes.");
+            }
         }
         finally
         {
