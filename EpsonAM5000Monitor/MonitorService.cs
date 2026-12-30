@@ -142,25 +142,88 @@ internal sealed class MonitorService : IDisposable
         GenerateMonthlyReports();
     }
 
+    public static class PrinterTypes
+    {
+        public const string EpsonAmSeries = "EpsonAmSeries";
+        public const string SnmpGeneric = "SnmpGeneric";
+        public const string IppOnly = "IppOnly";
+        public const string WindowsQueueOnly = "WindowsQueueOnly";
+    }
+
+    public static string FormatPrinterType(string? printerType) => printerType switch
+    {
+        PrinterTypes.SnmpGeneric => AppText.Pick("Ունիվերսալ ցանցային (SNMP)", "Universal Network (SNMP)"),
+        PrinterTypes.IppOnly => AppText.Pick("Ունիվերսալ IPP / AirPrint", "Universal IPP / AirPrint"),
+        PrinterTypes.WindowsQueueOnly => AppText.Pick("USB / Windows հերթ", "USB / Windows queue"),
+        _ => AppText.Pick("Epson AM-C / WorkForce", "Epson AM-C / WorkForce")
+    };
+
     public IReadOnlyList<PrinterConfig> GetPrinters()
     {
         lock (_configLock) return _printers.Select(p => p.Clone()).ToList();
     }
 
-    public void AddPrinter(string name, string address, string queueMatch, string? webConfigUsername = null, string? webConfigPassword = null)
+    public List<PortableConfigManager.PortablePrinter> ExportPortablePrinters()
+    {
+        lock (_configLock)
+        {
+            return _printers.Select(p => new PortableConfigManager.PortablePrinter
+            {
+                Id = p.Id,
+                Name = p.Name,
+                Address = p.Address,
+                QueueMatch = p.QueueMatch,
+                PrinterType = string.IsNullOrWhiteSpace(p.PrinterType) ? PrinterTypes.EpsonAmSeries : p.PrinterType,
+                SnmpCommunity = string.IsNullOrWhiteSpace(p.SnmpCommunity) ? "public" : p.SnmpCommunity,
+                WebConfigUsername = p.WebConfigUsername,
+                WebConfigPassword = UnprotectSecret(p.EncryptedWebConfigPassword)
+            }).ToList();
+        }
+    }
+
+    public void ImportPortablePrinters(IEnumerable<PortableConfigManager.PortablePrinter> imported)
+    {
+        var list = imported.ToList();
+        if (list.Count == 0) return;
+        lock (_configLock)
+        {
+            _printers = list.Select(p => new PrinterConfig
+            {
+                Id = string.IsNullOrWhiteSpace(p.Id) ? Guid.NewGuid().ToString("N") : p.Id,
+                Name = p.Name.Trim(),
+                Address = string.IsNullOrWhiteSpace(p.Address) ? "" : NormalizeAddress(p.Address.Trim()),
+                QueueMatch = p.QueueMatch.Trim(),
+                PrinterType = string.IsNullOrWhiteSpace(p.PrinterType) ? PrinterTypes.EpsonAmSeries : p.PrinterType,
+                SnmpCommunity = string.IsNullOrWhiteSpace(p.SnmpCommunity) ? "public" : p.SnmpCommunity.Trim(),
+                WebConfigUsername = p.WebConfigUsername.Trim(),
+                EncryptedWebConfigPassword = ProtectSecret(p.WebConfigPassword ?? "")
+            }).ToList();
+            SavePrinters();
+        }
+        PrintersUpdated?.Invoke(GetPrinters());
+        RefreshNow();
+    }
+
+    public void AddPrinter(string name, string address, string queueMatch,
+        string? webConfigUsername = null, string? webConfigPassword = null,
+        string? printerType = null, string? snmpCommunity = null)
     {
         name = name.Trim();
         address = address.Trim();
         queueMatch = queueMatch.Trim();
-        if (name.Length == 0 || address.Length == 0 || queueMatch.Length == 0)
-            throw new ArgumentException(AppText.Pick(
-                "Լրացրեք տպիչի անունը, IP հասցեն և Windows-ում տպիչի անվան մասը։",
-                "Enter the printer name, IP address, and Windows printer queue match."));
-        var normalized = NormalizeAddress(address);
-        ValidateAddress(normalized);
+        var type = string.IsNullOrWhiteSpace(printerType) ? PrinterTypes.EpsonAmSeries : printerType;
+        var isWindowsOnly = string.Equals(type, PrinterTypes.WindowsQueueOnly, StringComparison.OrdinalIgnoreCase);
+
+        if (name.Length == 0 || queueMatch.Length == 0 || (!isWindowsOnly && address.Length == 0))
+            throw new ArgumentException(isWindowsOnly
+                ? AppText.Pick("Լրացրեք տպիչի անունը և Windows-ում տպիչի անվան մասը։", "Enter the printer name and Windows printer queue match.")
+                : AppText.Pick("Լրացրեք տպիչի անունը, IP հասցեն և Windows-ում տպիչի անվան մասը։", "Enter the printer name, IP address, and Windows printer queue match."));
+
+        var normalized = string.IsNullOrWhiteSpace(address) ? "" : NormalizeAddress(address);
+        if (!isWindowsOnly) ValidateAddress(normalized);
         lock (_configLock)
         {
-            if (_printers.Any(p => p.Address.Equals(normalized, StringComparison.OrdinalIgnoreCase)))
+            if (!isWindowsOnly && _printers.Any(p => p.Address.Equals(normalized, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException(AppText.Pick(
                     "Այս հասցեով տպիչն արդեն ավելացված է։",
                     "A printer with this address already exists."));
@@ -170,6 +233,8 @@ internal sealed class MonitorService : IDisposable
                 Name = name,
                 Address = normalized,
                 QueueMatch = queueMatch,
+                PrinterType = type,
+                SnmpCommunity = string.IsNullOrWhiteSpace(snmpCommunity) ? "public" : snmpCommunity.Trim(),
                 WebConfigUsername = (webConfigUsername ?? "").Trim(),
                 EncryptedWebConfigPassword = ProtectSecret(webConfigPassword ?? "")
             });
@@ -200,30 +265,40 @@ internal sealed class MonitorService : IDisposable
     }
 
     public void UpdatePrinter(string id, string name, string address, string queueMatch,
-        string? webConfigUsername = null, string? webConfigPassword = null, bool clearWebConfigPassword = false)
+        string? webConfigUsername = null, string? webConfigPassword = null, bool clearWebConfigPassword = false,
+        string? printerType = null, string? snmpCommunity = null)
     {
         name = name.Trim();
-        address = NormalizeAddress(address.Trim());
+        var rawAddress = address.Trim();
         queueMatch = queueMatch.Trim();
-        if (name.Length == 0 || address.Length == 0 || queueMatch.Length == 0)
-            throw new ArgumentException(AppText.Pick(
-                "Լրացրեք տպիչի անունը, IP հասցեն և Windows-ում տպիչի անվան մասը։",
-                "Enter the printer name, IP address, and Windows printer queue match."));
-        ValidateAddress(address);
+        var type = string.IsNullOrWhiteSpace(printerType) ? PrinterTypes.EpsonAmSeries : printerType;
+        var isWindowsOnly = string.Equals(type, PrinterTypes.WindowsQueueOnly, StringComparison.OrdinalIgnoreCase);
+
+        if (name.Length == 0 || queueMatch.Length == 0 || (!isWindowsOnly && rawAddress.Length == 0))
+            throw new ArgumentException(isWindowsOnly
+                ? AppText.Pick("Լրացրեք տպիչի անունը և Windows-ում տպիչի անվան մասը։", "Enter the printer name and Windows printer queue match.")
+                : AppText.Pick("Լրացրեք տպիչի անունը, IP հասցեն և Windows-ում տպիչի անվան մասը։", "Enter the printer name, IP address, and Windows printer queue match."));
+
+        var normalized = string.IsNullOrWhiteSpace(rawAddress) ? "" : NormalizeAddress(rawAddress);
+        if (!isWindowsOnly) ValidateAddress(normalized);
         lock (_configLock)
         {
             var printer = _printers.FirstOrDefault(p => p.Id == id)
                           ?? throw new ArgumentException(AppText.Pick(
                               "Ընտրված տպիչը այլևս ցանկում չկա։",
                               "The selected printer is no longer in the list."));
-            if (_printers.Any(p => p.Id != id && p.Address.Equals(address, StringComparison.OrdinalIgnoreCase)))
+            if (!isWindowsOnly && _printers.Any(p => p.Id != id && p.Address.Equals(normalized, StringComparison.OrdinalIgnoreCase)))
                 throw new ArgumentException(AppText.Pick(
                     "Այս հասցեով տպիչն արդեն ավելացված է։",
                     "A printer with this address already exists."));
-            var addressChanged = !printer.Address.Equals(address, StringComparison.OrdinalIgnoreCase);
+            var addressChanged = !printer.Address.Equals(normalized, StringComparison.OrdinalIgnoreCase)
+                                 || !string.Equals(printer.PrinterType, type, StringComparison.OrdinalIgnoreCase);
             printer.Name = name;
-            printer.Address = address;
+            printer.Address = normalized;
             printer.QueueMatch = queueMatch;
+            printer.PrinterType = type;
+            if (snmpCommunity is not null)
+                printer.SnmpCommunity = string.IsNullOrWhiteSpace(snmpCommunity) ? "public" : snmpCommunity.Trim();
             if (webConfigUsername is not null)
                 printer.WebConfigUsername = webConfigUsername.Trim();
             if (clearWebConfigPassword)
@@ -531,11 +606,31 @@ internal sealed class MonitorService : IDisposable
                 if (cancellationToken.IsCancellationRequested) break;
                 try
                 {
-                    var counters = await ReadPrinterCountersAsync(config, cancellationToken);
+                    var printerType = string.IsNullOrWhiteSpace(config.PrinterType) ? PrinterTypes.EpsonAmSeries : config.PrinterType;
+                    PrinterCounters counters;
+                    if (string.Equals(printerType, PrinterTypes.SnmpGeneric, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var host = Uri.TryCreate(config.Address, UriKind.Absolute, out var snmpUri) ? snmpUri.Host : config.Address;
+                        var snmpTotal = await SnmpLiteClient.ReadTotalPageCountAsync(host, config.SnmpCommunity, cancellationToken)
+                                        ?? throw new InvalidDataException(AppText.Pick(
+                                            "SNMP-ով հաշվիչը չկարդացվեց (ստուգեք UDP 161 և community տողը)։",
+                                            "Could not read SNMP counter (check UDP 161 and community string)."));
+                        counters = new PrinterCounters(snmpTotal, 0, 0, 0, 0, 0, 0, 0);
+                    }
+                    else if (string.Equals(printerType, PrinterTypes.IppOnly, StringComparison.OrdinalIgnoreCase)
+                             || string.Equals(printerType, PrinterTypes.WindowsQueueOnly, StringComparison.OrdinalIgnoreCase))
+                    {
+                        counters = new PrinterCounters(0, 0, 0, 0, 0, 0, 0, 0);
+                    }
+                    else
+                    {
+                        counters = await ReadPrinterCountersAsync(config, cancellationToken);
+                    }
                     var currentTotalPrinted = counters.PrintBw + counters.PrintColor + counters.CopyBw + counters.CopyColor
                                               + counters.OtherPrintBw + counters.OtherPrintColor;
                     // Always read user names (Web Config Job History + IPP) BEFORE calculating and saving reports.
-                    if (config.HasWebConfigPassword)
+                    if (string.Equals(printerType, PrinterTypes.EpsonAmSeries, StringComparison.OrdinalIgnoreCase)
+                        && config.HasWebConfigPassword)
                     {
                         var manualRefresh = refreshWaiters.Count > 0;
                         var syncIssue = await TryAutoSyncWebConfigAsync(config, configs, currentTotalPrinted, startup || manualRefresh, cancellationToken);
@@ -545,9 +640,12 @@ internal sealed class MonitorService : IDisposable
                             issues.Add(() => $"{config.Name}: {msg}");
                         }
                     }
-                    try { await ImportIppJobsAsync(config, configs, cancellationToken); }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                    catch { }
+                    if (!string.Equals(printerType, PrinterTypes.WindowsQueueOnly, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { await ImportIppJobsAsync(config, configs, cancellationToken); }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                        catch { }
+                    }
                     var today = DateTime.Now.ToString("yyyy-MM-dd");
                     var currentMonth = DateTime.Now.ToString("yyyy-MM");
                     bool needsBaseline;
@@ -1360,12 +1458,84 @@ internal sealed class MonitorService : IDisposable
         catch { return ""; }
     }
 
+    public sealed record SupplyLevelItem(string Name, string Type, string ColorHint, int RawLevel, int MaxLevel, int? Percent);
+
+    public sealed record PrinterSupplySnapshot(
+        string PrinterId,
+        string PrinterName,
+        string Address,
+        string PrinterType,
+        string Model,
+        string Source,
+        IReadOnlyList<SupplyLevelItem> Items,
+        IReadOnlyList<string> StateReasons,
+        string? Note);
+
+    public async Task<List<PrinterSupplySnapshot>> ReadAllPrinterSuppliesAsync(CancellationToken cancellationToken)
+    {
+        var configs = GetPrinters();
+        var tasks = configs.Select(async config =>
+        {
+            var type = string.IsNullOrWhiteSpace(config.PrinterType) ? PrinterTypes.EpsonAmSeries : config.PrinterType;
+            if (string.Equals(type, PrinterTypes.WindowsQueueOnly, StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(config.Address))
+            {
+                return new PrinterSupplySnapshot(
+                    config.Id, config.Name, config.Address, type, "", "—", [], [],
+                    AppText.Pick(
+                        "USB / Windows հերթի տպիչներից թանաքի մակարդակը ցանցով չի կարդացվում։",
+                        "Ink/toner levels cannot be read over the network for USB / Windows-queue printers."));
+            }
+
+            try
+            {
+                var ipp = await IppJobReader.ReadPrinterSuppliesAsync(_ippHttp, config.Address, cancellationToken);
+                if (ipp is not null && ipp.Markers.Count > 0)
+                {
+                    var items = ipp.Markers.Select(m =>
+                        new SupplyLevelItem(m.Name, m.Type, m.ColorHex, m.Level, m.MaxLevel, m.Percent)).ToList();
+                    return new PrinterSupplySnapshot(
+                        config.Id, config.Name, config.Address, type, ipp.Model, "IPP", items, ipp.StateReasons, null);
+                }
+
+                var host = Uri.TryCreate(config.Address, UriKind.Absolute, out var uri) ? uri.Host : config.Address;
+                var snmpItems = await SnmpLiteClient.ReadSuppliesAsync(host, config.SnmpCommunity, cancellationToken);
+                if (snmpItems.Count > 0)
+                {
+                    var items = snmpItems.Select(s =>
+                        new SupplyLevelItem(s.Name, s.Type, s.ColorName, s.Level, s.MaxCapacity, s.Percent)).ToList();
+                    return new PrinterSupplySnapshot(
+                        config.Id, config.Name, config.Address, type, ipp?.Model ?? "", "SNMP", items, ipp?.StateReasons ?? [], null);
+                }
+
+                return new PrinterSupplySnapshot(
+                    config.Id, config.Name, config.Address, type, ipp?.Model ?? "", "IPP/SNMP", [], ipp?.StateReasons ?? [],
+                    AppText.Pick(
+                        "Տպիչը չի փոխանցում թանաքի/տոների տոկոսը IPP կամ SNMP-ով։ Ստուգեք, որ SNMP-ն միացված է տպիչի կարգավորումներում։",
+                        "The printer did not report ink/toner levels over IPP or SNMP. Verify SNMP is enabled on the printer."));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return new PrinterSupplySnapshot(
+                    config.Id, config.Name, config.Address, type, "", "Error", [], [], ex.Message);
+            }
+        });
+
+        return (await Task.WhenAll(tasks)).ToList();
+    }
+
     public sealed class PrinterConfig
     {
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
         public string Name { get; set; } = "";
         public string Address { get; set; } = "";
         public string QueueMatch { get; set; } = "";
+        public string PrinterType { get; set; } = PrinterTypes.EpsonAmSeries;
+        public string SnmpCommunity { get; set; } = "public";
         public string WebConfigUsername { get; set; } = "";
         public string EncryptedWebConfigPassword { get; set; } = "";
         [System.Text.Json.Serialization.JsonIgnore]
@@ -1376,6 +1546,8 @@ internal sealed class MonitorService : IDisposable
             Name = Name,
             Address = Address,
             QueueMatch = QueueMatch,
+            PrinterType = string.IsNullOrWhiteSpace(PrinterType) ? PrinterTypes.EpsonAmSeries : PrinterType,
+            SnmpCommunity = string.IsNullOrWhiteSpace(SnmpCommunity) ? "public" : SnmpCommunity,
             WebConfigUsername = WebConfigUsername,
             EncryptedWebConfigPassword = EncryptedWebConfigPassword
         };

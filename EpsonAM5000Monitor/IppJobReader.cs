@@ -241,6 +241,207 @@ internal static class IppJobReader
         return new IppCompletedJob(uniqueId, jobId, user, jobName, completedAt, pages, result);
     }
 
+    public sealed record IppSupplyMarker(
+        string Name,
+        string Type,
+        string ColorHex,
+        int Level,
+        int MaxLevel,
+        int LowLevel,
+        int? Percent);
+
+    public sealed record IppPrinterSupplies(
+        string Model,
+        IReadOnlyList<IppSupplyMarker> Markers,
+        IReadOnlyList<string> StateReasons);
+
+    public static async Task<IppPrinterSupplies?> ReadPrinterSuppliesAsync(
+        HttpClient http,
+        string printerAddress,
+        CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(printerAddress, UriKind.Absolute, out var baseUri) || string.IsNullOrWhiteSpace(baseUri.Host))
+            return null;
+
+        var host = baseUri.Host;
+        var candidates = new[]
+        {
+            $"https://{host}:631/ipp/print",
+            $"http://{host}:631/ipp/print"
+        };
+
+        foreach (var endpoint in candidates)
+        {
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(8));
+
+                var ippUri = endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    ? "ipps://" + endpoint["https://".Length..]
+                    : "ipp://" + endpoint["http://".Length..];
+
+                var payload = BuildGetPrinterAttributesRequest(ippUri);
+                using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                {
+                    Version = HttpVersion.Version11,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+                    Content = new ByteArrayContent(payload)
+                };
+                request.Headers.ConnectionClose = true;
+                request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/ipp");
+
+                using var response = await http.SendAsync(request, timeout.Token);
+                if (!response.IsSuccessStatusCode) continue;
+
+                var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
+                if (TryParsePrinterSuppliesResponse(bytes, out var supplies))
+                    return supplies;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Try next IPP endpoint candidate.
+            }
+        }
+
+        return null;
+    }
+
+    private static byte[] BuildGetPrinterAttributesRequest(string printerUri)
+    {
+        using var ms = new MemoryStream(256);
+        // IPP 2.0, Operation Get-Printer-Attributes (0x000B), Request ID 2
+        ms.WriteByte(0x02);
+        ms.WriteByte(0x00);
+        ms.WriteByte(0x00);
+        ms.WriteByte(0x0B);
+        ms.WriteByte(0x00);
+        ms.WriteByte(0x00);
+        ms.WriteByte(0x00);
+        ms.WriteByte(0x02);
+
+        ms.WriteByte(0x01);
+        WriteStringAttribute(ms, 0x47, "attributes-charset", "utf-8");
+        WriteStringAttribute(ms, 0x48, "attributes-natural-language", "en");
+        WriteStringAttribute(ms, 0x45, "printer-uri", printerUri);
+        WriteStringAttribute(ms, 0x44, "requested-attributes", "marker-names");
+        WriteStringAttribute(ms, 0x44, "", "marker-levels");
+        WriteStringAttribute(ms, 0x44, "", "marker-high-levels");
+        WriteStringAttribute(ms, 0x44, "", "marker-low-levels");
+        WriteStringAttribute(ms, 0x44, "", "marker-types");
+        WriteStringAttribute(ms, 0x44, "", "marker-colors");
+        WriteStringAttribute(ms, 0x44, "", "printer-state-reasons");
+        WriteStringAttribute(ms, 0x44, "", "printer-make-and-model");
+        ms.WriteByte(0x03);
+        return ms.ToArray();
+    }
+
+    private static bool TryParsePrinterSuppliesResponse(byte[] bytes, out IppPrinterSupplies supplies)
+    {
+        supplies = new IppPrinterSupplies("", [], []);
+        if (bytes.Length < 8) return false;
+        var statusCode = BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(2, 2));
+        if (statusCode > 0x00FF) return false;
+
+        var multi = new Dictionary<string, List<object>>(StringComparer.OrdinalIgnoreCase);
+        var offset = 8;
+        var inPrinterGroup = false;
+        var collectionDepth = 0;
+        var lastAttrName = "";
+
+        while (offset < bytes.Length)
+        {
+            var tag = bytes[offset++];
+            if (tag == 0x03) break;
+
+            if (tag <= 0x0F)
+            {
+                inPrinterGroup = tag == 0x04;
+                collectionDepth = 0;
+                lastAttrName = "";
+                continue;
+            }
+
+            if (offset + 2 > bytes.Length) break;
+            var nameLen = BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(offset, 2));
+            offset += 2;
+            if (offset + nameLen + 2 > bytes.Length) break;
+
+            var attrName = nameLen > 0 ? Encoding.ASCII.GetString(bytes, offset, nameLen) : lastAttrName;
+            if (nameLen > 0 && collectionDepth == 0) lastAttrName = attrName;
+            offset += nameLen;
+
+            var valueLen = BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(offset, 2));
+            offset += 2;
+            if (offset + valueLen > bytes.Length) break;
+            var valueSpan = bytes.AsSpan(offset, valueLen);
+            offset += valueLen;
+
+            if (tag == 0x34) { collectionDepth++; continue; }
+            if (tag == 0x37) { if (collectionDepth > 0) collectionDepth--; continue; }
+            if (!inPrinterGroup || collectionDepth > 0 || string.IsNullOrEmpty(attrName)) continue;
+
+            object? decoded = tag switch
+            {
+                0x21 or 0x23 when valueLen == 4 => BinaryPrimitives.ReadInt32BigEndian(valueSpan),
+                0x35 or 0x36 => DecodeStringWithLanguage(valueSpan),
+                0x41 or 0x42 or 0x44 or 0x45 or 0x47 or 0x48 or 0x49 => Encoding.UTF8.GetString(valueSpan),
+                _ => null
+            };
+            if (decoded is null) continue;
+
+            if (!multi.TryGetValue(attrName, out var list))
+            {
+                list = [];
+                multi[attrName] = list;
+            }
+            list.Add(decoded);
+        }
+
+        List<string> Strings(string key) =>
+            multi.TryGetValue(key, out var list) ? list.OfType<string>().Select(s => s.Trim()).ToList() : [];
+        List<int> Ints(string key) =>
+            multi.TryGetValue(key, out var list) ? list.OfType<int>().ToList() : [];
+
+        var names = Strings("marker-names");
+        var levels = Ints("marker-levels");
+        var highs = Ints("marker-high-levels");
+        var lows = Ints("marker-low-levels");
+        var types = Strings("marker-types");
+        var colors = Strings("marker-colors");
+        var reasons = Strings("printer-state-reasons")
+            .Where(r => !string.Equals(r, "none", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var model = Strings("printer-make-and-model").FirstOrDefault() ?? "";
+
+        var markers = new List<IppSupplyMarker>();
+        var count = Math.Max(names.Count, levels.Count);
+        for (var i = 0; i < count; i++)
+        {
+            var name = i < names.Count && !string.IsNullOrWhiteSpace(names[i]) ? names[i] : $"Supply {i + 1}";
+            var type = i < types.Count ? types[i] : "other";
+            var color = i < colors.Count ? colors[i] : "";
+            var level = i < levels.Count ? levels[i] : -2;
+            var high = i < highs.Count ? highs[i] : 100;
+            var low = i < lows.Count ? lows[i] : 15;
+
+            int? percent = null;
+            if (level >= 0 && high > 0)
+                percent = Math.Clamp((int)Math.Round(level * 100.0 / high), 0, 100);
+            else if (level == 0)
+                percent = 0;
+
+            markers.Add(new IppSupplyMarker(name, type, color, level, high, low, percent));
+        }
+
+        supplies = new IppPrinterSupplies(model, markers, reasons);
+        return markers.Count > 0 || reasons.Count > 0 || !string.IsNullOrWhiteSpace(model);
+    }
+
     private static string DecodeStringWithLanguage(ReadOnlySpan<byte> span)
     {
         if (span.Length < 4) return "";

@@ -36,12 +36,32 @@ internal sealed class MainForm : Form
     private readonly TextBox _printerName = new();
     private readonly TextBox _printerAddress = new();
     private readonly TextBox _queueMatch = new();
+    private readonly ComboBox _printerType = new();
+    private readonly TextBox _snmpCommunity = new();
     private readonly TextBox _printerWebUser = new();
     private readonly TextBox _printerWebPassword = new();
+    private Control? _printerWebFieldsHost;
+    private Control? _printerSnmpFieldHost;
+    private Control? _printerAddressFieldHost;
     private readonly Button _savePrinter = new();
     private readonly Button _editPrinter = new();
     private readonly Button _syncJobHistoryButton = new();
     private readonly Button _cancelEdit = new();
+    private readonly PrinterSuppliesPanel _suppliesPanel = new();
+    private readonly List<(Button Button, Panel Section)> _settingsNavItems = [];
+    private readonly List<string> _printerTypeKeys =
+    [
+        MonitorService.PrinterTypes.EpsonAmSeries,
+        MonitorService.PrinterTypes.SnmpGeneric,
+        MonitorService.PrinterTypes.IppOnly,
+        MonitorService.PrinterTypes.WindowsQueueOnly
+    ];
+    private bool _suppliesLoading;
+    private DateTime _lastSuppliesCheckUtc = DateTime.MinValue;
+    private int _selectedSettingsIndex;
+    private bool _smtpPasswordLostFromCopy;
+    private bool _githubTokenLostFromCopy;
+    private bool _sheetsSecretLostFromCopy;
     private readonly DateTimePicker _dateFrom = new();
     private readonly DateTimePicker _dateTo = new();
     private readonly CheckBox _startup = new();
@@ -224,6 +244,8 @@ internal sealed class MainForm : Form
         };
         tabs.TabPages.Add(BuildDailyReportPage());
         tabs.TabPages.Add(BuildReportPage());
+        var suppliesPage = BuildSuppliesPage();
+        tabs.TabPages.Add(suppliesPage);
         var settingsPage = BuildSettingsPage(savedSettings.Language);
         tabs.TabPages.Add(settingsPage);
         tabs.SelectedIndexChanged += async (_, _) =>
@@ -235,21 +257,25 @@ internal sealed class MainForm : Form
             }
             else
                 StopPrinterConnectionChecks();
+
+            if (ReferenceEquals(tabs.SelectedTab, suppliesPage)
+                && DateTime.UtcNow - _lastSuppliesCheckUtc > TimeSpan.FromSeconds(60))
+                await RefreshPrinterSuppliesAsync();
         };
         _emailEnabled.Checked = savedSettings.EmailEnabled;
         _smtpHost.Text = savedSettings.SmtpHost;
         _smtpPort.Value = Math.Clamp(savedSettings.SmtpPort, 1, 65535);
         _smtpUser.Text = savedSettings.SmtpUser;
-        _smtpPassword.Text = UnprotectPassword(savedSettings.ProtectedPassword);
+        _smtpPassword.Text = UnprotectPassword(savedSettings.ProtectedPassword, out _smtpPasswordLostFromCopy);
         _emailRecipient.Text = savedSettings.EmailRecipient;
         var savedUpdateUrl = savedSettings.UpdateUrl?.Trim() ?? "";
         _updateUrl.Text = string.IsNullOrWhiteSpace(savedUpdateUrl) || IsGoogleDriveUrl(savedUpdateUrl)
             ? DefaultUpdateUrl
             : savedUpdateUrl;
-        _updateToken.Text = UnprotectPassword(savedSettings.ProtectedUpdateToken);
+        _updateToken.Text = UnprotectPassword(savedSettings.ProtectedUpdateToken, out _githubTokenLostFromCopy);
         _sheetsSyncEnabled.Checked = savedSettings.SheetsSyncEnabled;
         _sheetsWebAppUrl.Text = savedSettings.SheetsWebAppUrl?.Trim() ?? "";
-        _sheetsSecret.Text = UnprotectPassword(savedSettings.ProtectedSheetsSecret);
+        _sheetsSecret.Text = UnprotectPassword(savedSettings.ProtectedSheetsSecret, out _sheetsSecretLostFromCopy);
         _emailSendTime.Value = DateTime.Today.Add(ParseClock(savedSettings.EmailSendTime, "09:00"));
         _lastEmailReportDate = savedSettings.LastEmailReportDate;
         _lastEmailMonthlyReport = savedSettings.LastEmailMonthlyReport;
@@ -268,8 +294,8 @@ internal sealed class MainForm : Form
             Margin = new Padding(2, 6, 2, 0),
             ForeColor = Color.DimGray,
             AutoEllipsis = true
-        }, "Հաշվետվության և էլ․ փոստի ժամերը փոխեք 3-րդ էջի կարգավորումներում։",
-           "Change report and email schedules in Settings (tab 3).");
+        }, "Հաշվետվության, էլ․ փոստի, թարմացումների և տեղափոխման կարգավորումները 4-րդ էջում են։",
+           "Manage schedules, printers, email, updates, and portable backup in Settings (tab 4).");
         rootLayout.Controls.Add(headerLayout, 0, 0);
         rootLayout.Controls.Add(tabs, 0, 1);
         rootLayout.Controls.Add(footer, 0, 2);
@@ -374,6 +400,8 @@ internal sealed class MainForm : Form
             // SMTP authenticates per connection, so it is checked again before each message.
             if (_emailEnabled.Checked)
                 await VerifyEmailLoginAsync(showResult: false);
+            if (!IsDisposed && !Disposing)
+                _ = RefreshPrinterSuppliesAsync();
         };
 
         FormClosed += (_, _) =>
@@ -619,69 +647,149 @@ internal sealed class MainForm : Form
 
     private int _savedPollMinutes = 1;
 
+    private TabPage BuildSuppliesPage()
+    {
+        var page = BindText(new TabPage
+        {
+            BackColor = Color.FromArgb(246, 248, 251),
+            Padding = Padding.Empty
+        }, "3. Թանաք և տոներ", "3. Ink & Toner");
+        _suppliesPanel.Dock = DockStyle.Fill;
+        _suppliesPanel.RefreshRequested += RefreshPrinterSuppliesAsync;
+        page.Controls.Add(_suppliesPanel);
+        return page;
+    }
+
+    private async Task RefreshPrinterSuppliesAsync()
+    {
+        if (_suppliesLoading || IsDisposed || Disposing) return;
+        _suppliesLoading = true;
+        _suppliesPanel.SetLoading(true);
+        try
+        {
+            var snapshots = await _monitor.ReadAllPrinterSuppliesAsync(_lifetimeCts.Token);
+            if (IsDisposed || Disposing) return;
+            _lastSuppliesCheckUtc = DateTime.UtcNow;
+            _suppliesPanel.SetSnapshots(snapshots, DateTime.Now);
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested) { }
+        catch
+        {
+            if (!IsDisposed && !Disposing)
+                _suppliesPanel.SetSnapshots([], DateTime.Now);
+        }
+        finally
+        {
+            _suppliesLoading = false;
+        }
+    }
+
     private TabPage BuildSettingsPage(string savedLanguage)
     {
         var page = BindText(new TabPage
         {
             BackColor = Color.FromArgb(246, 248, 251),
-            Padding = new Padding(12),
-            AutoScroll = true
-        }, "3. Կարգավորումներ", "3. Settings");
+            Padding = new Padding(12)
+        }, "4. Կարգավորումներ", "4. Settings");
 
-        var stack = new TableLayoutPanel
+        _settingsNavItems.Clear();
+
+        var shell = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent
+        };
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        // Clean left sidebar navigation
+        var sidebar = new Panel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(215, 0),
+            BackColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Padding = new Padding(8, 10, 8, 10),
+            Margin = new Padding(0, 0, 12, 0)
+        };
+        var navList = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
-            Padding = new Padding(2, 2, 10, 16),
-            BackColor = Color.Transparent
+            BackColor = Color.White
         };
-        stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-
-        // 1. Application & Language card
-        var (appCard, appBody) = CreateSettingsCard(null, null);
-        var appHeader = new TableLayoutPanel
+        navList.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        var navTitle = BindText(new Label
         {
+            AutoSize = true,
             Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            Margin = new Padding(0, 0, 0, 8),
-            BackColor = Color.Transparent
-        };
-        appHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        appHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        appHeader.Controls.Add(BindText(new Label
+            Margin = new Padding(8, 2, 8, 10),
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(95, 108, 124)
+        }, "ԲԱԺԻՆՆԵՐ", "CATEGORIES");
+        navList.Controls.Add(navTitle);
+        sidebar.Controls.Add(navList);
+
+        // Single right-hand content host (shows ONLY the selected category!)
+        var contentHost = new Panel
         {
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
-            ForeColor = Color.FromArgb(35, 84, 135)
-        }, "Ծրագրի աշխատանք", "Application"), 0, 0);
-        var langBar = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Anchor = AnchorStyles.Right,
-            Margin = Padding.Empty,
-            BackColor = Color.Transparent
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            BackColor = Color.Transparent,
+            Padding = new Padding(0, 0, 6, 8)
         };
-        langBar.Controls.Add(new Label { Text = "Լեզու / Language", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });
+
+        void AddSection(string hyTitle, string enTitle, Panel sectionPanel, bool danger = false)
+        {
+            var index = _settingsNavItems.Count;
+            var btn = new Button
+            {
+                Dock = DockStyle.Top,
+                AutoSize = false,
+                Height = 38,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(12, 0, 10, 0),
+                Margin = new Padding(0, 0, 0, 4),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Regular),
+                ForeColor = danger ? Color.Firebrick : Color.FromArgb(40, 56, 74),
+                BackColor = Color.White,
+                Cursor = Cursors.Hand,
+                Tag = danger ? "danger" : "normal"
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            BindText(btn, hyTitle, enTitle);
+            btn.Click += (_, _) => SelectSettingsSection(index);
+            navList.Controls.Add(btn);
+
+            sectionPanel.Dock = DockStyle.Top;
+            sectionPanel.Visible = false;
+            contentHost.Controls.Add(sectionPanel);
+            _settingsNavItems.Add((btn, sectionPanel));
+        }
+
+        // === Section 1: General ===
+        var (appCard, appBody) = CreateSettingsCard("Ընդհանուր կարգավորումներ", "General settings");
+        var langBar = CreateWrapFlow();
+        langBar.Controls.Add(new Label { Text = "Լեզու / Language", AutoSize = true, Margin = new Padding(0, 7, 10, 6) });
         _language.DropDownStyle = ComboBoxStyle.DropDownList;
         _language.Items.AddRange(["Հայերեն", "English"]);
         _language.SelectedIndex = string.Equals(savedLanguage, "English", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-        _language.Width = 125;
-        _language.Margin = Padding.Empty;
+        _language.Width = 140;
+        _language.Margin = new Padding(0, 3, 0, 6);
         _language.SelectedIndexChanged += (_, _) => ApplyLanguage(persist: true);
         langBar.Controls.Add(_language);
-        appHeader.Controls.Add(langBar, 1, 0);
-        appBody.Controls.Add(appHeader);
+        appBody.Controls.Add(langBar);
 
         var appControls = CreateWrapFlow();
-        _pollMinutes.Width = 96;
+        _pollMinutes.Width = 100;
         _pollMinutes.Minimum = 1;
         _pollMinutes.Maximum = 60;
         _pollMinutes.Value = Math.Clamp(_savedPollMinutes, 1, 60);
@@ -700,7 +808,7 @@ internal sealed class MainForm : Form
         appControls.Controls.Add(CreateFieldStack(BindText(new Label(), "Հաշվետվության ժամը", "Report time"), timeRow, 245));
 
         _reportTimesList.Width = 140;
-        _reportTimesList.Height = 76;
+        _reportTimesList.Height = 82;
         _reportTimesList.Margin = new Padding(0, 0, 8, 4);
         var removeReportTime = BindText(new Button { Margin = new Padding(0, 2, 0, 0) }, "Հեռացնել", "Remove");
         StyleActionButton(removeReportTime, minWidth: 96);
@@ -714,12 +822,12 @@ internal sealed class MainForm : Form
 
         var appButtons = CreateWrapFlow();
         BindText(_saveSettings, "Պահպանել կարգավորումները", "Save settings");
-        StyleActionButton(_saveSettings, minWidth: 190);
-        _saveSettings.Margin = new Padding(0, 4, 16, 0);
+        StyleActionButton(_saveSettings, minWidth: 195);
+        _saveSettings.Margin = new Padding(0, 8, 16, 0);
         _saveSettings.Click += async (_, _) => await SaveSettingsAsync();
         BindText(_startup, "Գործարկել Windows-ի մուտքից հետո", "Start with Windows");
         _startup.AutoSize = true;
-        _startup.Margin = new Padding(0, 10, 0, 0);
+        _startup.Margin = new Padding(0, 14, 0, 0);
         _startup.Checked = IsStartupEnabled();
         _startup.CheckedChanged += (_, _) =>
         {
@@ -730,93 +838,110 @@ internal sealed class MainForm : Form
         };
         appButtons.Controls.AddRange([_saveSettings, _startup]);
         appBody.Controls.Add(appButtons);
-        stack.Controls.Add(appCard);
+        AddSection("⚙  Ընդհանուր", "⚙  General", appCard);
 
-        // 2. Printers card
-        var (printersCard, printersBody) = CreateSettingsCard("Տպիչներ", "Printers");
+        // === Section 2: Printers (multi-brand!) ===
+        var (printersCard, printersBody) = CreateSettingsCard("Տպիչներ (բոլոր տեսակները)", "Printers (multi-brand)");
         printersBody.Controls.Add(BindText(new Label
         {
             AutoSize = true,
             Dock = DockStyle.Top,
-            Margin = new Padding(0, 0, 0, 8),
+            Margin = new Padding(0, 0, 0, 10),
             ForeColor = Color.DimGray
-        }, "Ավելացրեք կամ խմբագրեք տպիչը։ Տպիչի անվան մասը վերցրեք Windows-ում տեղադրված տպիչի անունից։",
-           "Add or edit a printer. Enter part of the printer name as installed in Windows."));
+        }, "Աջակցում է Epson AM-C/WorkForce, ցանկացած ցանցային SNMP տպիչ (HP, Canon, Brother, Kyocera, Ricoh, Xerox...), IPP/AirPrint և USB/Windows հերթի տպիչներ։",
+           "Supports Epson AM-C/WorkForce, any SNMP network printer (HP, Canon, Brother, Kyocera, Ricoh, Xerox...), IPP/AirPrint, and USB/Windows queue printers."));
 
         var printerFields = CreateWrapFlow();
-        BindPlaceholder(_printerName, "օր.՝ Epson AM-C5000", "e.g. Epson AM-C5000");
+        _printerType.DropDownStyle = ComboBoxStyle.DropDownList;
+        _printerType.Width = 250;
+        PopulatePrinterTypeCombo();
+        _printerType.SelectedIndexChanged += (_, _) => UpdatePrinterTypeFieldsVisibility();
+        _snmpCommunity.Text = "public";
+        BindPlaceholder(_snmpCommunity, "public", "public");
+        BindPlaceholder(_printerName, "օր.՝ HP LaserJet / Epson AM-C5000", "e.g. HP LaserJet / Epson AM-C5000");
         BindPlaceholder(_printerAddress, "օր.՝ 192.168.1.85", "e.g. 192.168.1.85");
-        BindPlaceholder(_queueMatch, "օր.՝ AM-C5000", "e.g. AM-C5000");
+        BindPlaceholder(_queueMatch, "օր.՝ LaserJet / AM-C5000", "e.g. LaserJet / AM-C5000");
         BindPlaceholder(_printerWebUser, "սովորաբար դատարկ", "usually blank");
         _printerWebPassword.UseSystemPasswordChar = true;
         BindPlaceholder(_printerWebPassword, "անունները ավտոմատ կարդալու համար", "to auto-read all user names");
-        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ցուցադրվող անուն", "Display name"), _printerName, 225));
-        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "IP հասցե", "IP address"), _printerAddress, 240));
-        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Տպիչի անվան մասը Windows-ում", "Windows printer queue match"), _queueMatch, 260));
-        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Web Config մուտքանուն (ոչ պարտադիր)", "Web Config username (optional)"), _printerWebUser, 240));
-        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Web Config ադմինի գաղտնաբառ", "Web Config admin password"), _printerWebPassword, 260));
-        printersBody.Controls.Add(printerFields);
 
-        printersBody.Controls.Add(BindText(new Label
-        {
-            AutoSize = true,
-            Dock = DockStyle.Top,
-            Margin = new Padding(0, 0, 0, 8),
-            ForeColor = Color.DimGray
-        }, "Գաղտնաբառով ծրագիրն ավտոմատ կկարդա անցած և ներկա օրերի օգտվողների անունները։",
-           "With admin password, the app auto-reads user names for past and current days."));
+        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Տպիչի տեսակ", "Printer type"), _printerType, 255));
+        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ցուցադրվող անուն", "Display name"), _printerName, 230));
+        _printerAddressFieldHost = CreateFieldStack(BindText(new Label(), "IP հասցե", "IP address"), _printerAddress, 235);
+        printerFields.Controls.Add(_printerAddressFieldHost);
+        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Տպիչի անվան մասը Windows-ում", "Windows printer queue match"), _queueMatch, 250));
+        _printerSnmpFieldHost = CreateFieldStack(BindText(new Label(), "SNMP community (սովորաբար public)", "SNMP community (usually public)"), _snmpCommunity, 235);
+        printerFields.Controls.Add(_printerSnmpFieldHost);
+
+        var webRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = Padding.Empty, Padding = Padding.Empty, BackColor = Color.Transparent };
+        webRow.Controls.Add(CreateFieldStack(BindText(new Label(), "Web Config մուտքանուն (ոչ պարտադիր)", "Web Config username (optional)"), _printerWebUser, 235));
+        webRow.Controls.Add(CreateFieldStack(BindText(new Label(), "Web Config ադմինի գաղտնաբառ", "Web Config admin password"), _printerWebPassword, 250));
+        _printerWebFieldsHost = webRow;
+        printerFields.Controls.Add(_printerWebFieldsHost);
+        printersBody.Controls.Add(printerFields);
+        _languageBindings.Add(PopulatePrinterTypeCombo);
 
         var printerButtons = CreateWrapFlow();
         _languageBindings.Add(UpdateSavePrinterButtonText);
         StyleActionButton(_savePrinter, minWidth: 165);
-        _savePrinter.Margin = new Padding(0, 0, 10, 6);
+        _savePrinter.Margin = new Padding(0, 0, 10, 8);
         _savePrinter.Click += async (_, _) => await SavePrinterAsync();
         BindText(_editPrinter, "Խմբագրել ընտրվածը", "Edit selected");
         StyleActionButton(_editPrinter, minWidth: 150);
-        _editPrinter.Margin = new Padding(0, 0, 10, 6);
+        _editPrinter.Margin = new Padding(0, 0, 10, 8);
         _editPrinter.Click += (_, _) => BeginEditPrinter();
-        BindText(_syncJobHistoryButton, "Կարդալ անունները հիմա (Web Config)", "Read user names now (Web Config)");
-        StyleActionButton(_syncJobHistoryButton, minWidth: 230);
-        _syncJobHistoryButton.Margin = new Padding(0, 0, 10, 6);
+        BindText(_syncJobHistoryButton, "Կարդալ անունները (Web Config)", "Read user names (Web Config)");
+        StyleActionButton(_syncJobHistoryButton, minWidth: 215);
+        _syncJobHistoryButton.Margin = new Padding(0, 0, 10, 8);
         _syncJobHistoryButton.Click += async (_, _) => await SyncSelectedPrinterJobHistoryAsync(null);
+        var removePrinterBtn = BindText(new Button { Margin = new Padding(0, 0, 10, 8) }, "Հեռացնել ընտրվածը", "Remove selected");
+        StyleActionButton(removePrinterBtn, minWidth: 150);
+        removePrinterBtn.ForeColor = Color.Firebrick;
+        removePrinterBtn.Click += (_, _) => RemoveSelectedPrinter();
         BindText(_cancelEdit, "Չեղարկել", "Cancel");
         StyleActionButton(_cancelEdit, minWidth: 110);
-        _cancelEdit.Margin = new Padding(0, 0, 10, 6);
+        _cancelEdit.Margin = new Padding(0, 0, 10, 8);
         _cancelEdit.Visible = false;
         _cancelEdit.Click += (_, _) => CancelPrinterEdit();
-        printerButtons.Controls.AddRange([_savePrinter, _editPrinter, _syncJobHistoryButton, _cancelEdit]);
+        printerButtons.Controls.AddRange([_savePrinter, _editPrinter, _syncJobHistoryButton, removePrinterBtn, _cancelEdit]);
         printersBody.Controls.Add(printerButtons);
 
         ConfigureGrid(_printerGrid);
         _printerGrid.Dock = DockStyle.Top;
-        _printerGrid.Height = 145;
-        _printerGrid.Margin = new Padding(0, 6, 0, 0);
+        _printerGrid.Height = 220;
+        _printerGrid.Margin = new Padding(0, 4, 0, 0);
         _printerGrid.Columns.Add("id", "ID");
         _printerGrid.Columns[0].Visible = false;
         _printerGrid.Columns.Add("name", "");
+        _printerGrid.Columns.Add("type", "");
         _printerGrid.Columns.Add("address", "");
         _printerGrid.Columns.Add("queue", "");
         _printerGrid.Columns.Add("webconfig", "");
         _printerGrid.Columns.Add("connection", "");
         BindColumn(_printerGrid.Columns[1], "Անուն", "Name");
-        BindColumn(_printerGrid.Columns[2], "Հասցե", "Address");
-        BindColumn(_printerGrid.Columns[3], "Windows հերթի համընկնում", "Windows queue match");
-        BindColumn(_printerGrid.Columns[4], "Web Config մուտք", "Web Config login");
-        BindColumn(_printerGrid.Columns[5], "Կապ / ms", "Connection / ms");
+        BindColumn(_printerGrid.Columns[2], "Տեսակ", "Type");
+        BindColumn(_printerGrid.Columns[3], "Հասցե", "Address");
+        BindColumn(_printerGrid.Columns[4], "Windows հերթ", "Windows queue");
+        BindColumn(_printerGrid.Columns[5], "Web Config", "Web Config");
+        BindColumn(_printerGrid.Columns[6], "Կապ / ms", "Connection / ms");
         _printerGrid.SelectionChanged += (_, _) =>
         {
             var hasSelection = _printerGrid.SelectedRows.Count > 0;
             _editPrinter.Enabled = hasSelection;
             _syncJobHistoryButton.Enabled = hasSelection;
+            removePrinterBtn.Enabled = hasSelection;
         };
         printersBody.Controls.Add(_printerGrid);
-        stack.Controls.Add(printersCard);
+        UpdatePrinterTypeFieldsVisibility();
+        AddSection("🖨  Տպիչներ", "🖨  Printers", printersCard);
 
-        // 3. Daily & monthly email card
-        var (emailCard, emailBody) = CreateSettingsCard("Օրական հաշվետվություն էլ․ փոստով", "Daily email report");
+        // === Section 3: Email ===
+        var (emailCard, emailBody) = CreateSettingsCard("Օրական և ամսական հաշվետվություններ էլ․ փոստով", "Daily and monthly email reports");
+        if (_smtpPasswordLostFromCopy)
+            emailBody.Controls.Add(CreateSecretNoticeBanner());
         BindText(_emailEnabled, "Ուղարկել ամեն օր և ամսվա ավարտին", "Send daily and after month-end");
         _emailEnabled.AutoSize = true;
-        _emailEnabled.Margin = new Padding(0, 0, 0, 8);
+        _emailEnabled.Margin = new Padding(0, 0, 0, 10);
         emailBody.Controls.Add(_emailEnabled);
 
         var emailFields = CreateWrapFlow();
@@ -830,9 +955,9 @@ internal sealed class MainForm : Form
         _emailSendTime.Format = DateTimePickerFormat.Custom;
         _emailSendTime.CustomFormat = "HH:mm";
         _emailSendTime.ShowUpDown = true;
-        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "SMTP սերվեր", "SMTP server"), _smtpHost, 220));
+        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "SMTP սերվեր", "SMTP server"), _smtpHost, 230));
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Պորտ", "Port"), _smtpPort, 92));
-        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Էլ․ փոստ / մուտքանուն", "Email / SMTP login"), _smtpUser, 230));
+        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Էլ․ փոստ / մուտքանուն", "Email / SMTP login"), _smtpUser, 240));
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Գաղտնաբառ / App Password", "Password / App Password"), _smtpPassword, 250));
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ստացողի էլ․ փոստ", "Recipient email"), _emailRecipient, 260));
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ուղարկման ժամ", "Send time"), _emailSendTime, 120));
@@ -842,12 +967,15 @@ internal sealed class MainForm : Form
         {
             AutoSize = true,
             Dock = DockStyle.Top,
-            Margin = new Padding(0, 0, 0, 8),
+            Margin = new Padding(0, 0, 0, 10),
             ForeColor = Color.DimGray
-        }, "Գաղտնաբառը պահվում է կոդավորված՝ տվյալ Windows հաշվի համար։",
-           "Password is stored encrypted for the current Windows user."));
+        }, "Գաղտնաբառը պահվում է կոդավորված՝ տվյալ Windows հաշվի համար։ Մյուս համակարգիչ տեղափոխելու համար օգտվեք «Տեղափոխում» բաժնից։",
+           "Password is encrypted for this Windows user. Use Backup & Deploy to transfer settings to other PCs."));
 
         var emailButtons = CreateWrapFlow();
+        var saveEmailBtn = BindText(new Button { Margin = new Padding(0, 0, 10, 4) }, "Պահպանել", "Save");
+        StyleActionButton(saveEmailBtn, minWidth: 115);
+        saveEmailBtn.Click += async (_, _) => await SaveSettingsAsync();
         var testEmail = BindText(new Button { Margin = new Padding(0, 0, 10, 4) }, "Ուղարկել փորձնական նամակ", "Send test email");
         StyleActionButton(testEmail, minWidth: 190);
         testEmail.Click += async (_, _) => await SendTestEmailAsync();
@@ -858,17 +986,28 @@ internal sealed class MainForm : Form
         _emailLoginStatus.Margin = new Padding(0, 8, 0, 4);
         _emailLoginStatus.ForeColor = Color.DarkGoldenrod;
         _languageBindings.Add(UpdateEmailLoginStatusLabel);
-        emailButtons.Controls.AddRange([testEmail, checkEmailLogin, _emailLoginStatus]);
+        emailButtons.Controls.AddRange([saveEmailBtn, testEmail, checkEmailLogin, _emailLoginStatus]);
         emailBody.Controls.Add(emailButtons);
         foreach (var field in new[] { _smtpHost, _smtpUser, _smtpPassword })
             field.TextChanged += (_, _) => ResetEmailLoginVerification();
         _smtpPort.ValueChanged += (_, _) => ResetEmailLoginVerification();
-        stack.Controls.Add(emailCard);
+        AddSection("✉  Էլ․ փոստ", "✉  Email", emailCard);
 
-        // 4. GitHub auto-update card
+        // === Section 4: Updates (GitHub) ===
         var (updateCard, updateBody) = CreateSettingsCard(
             "Ինքնաշխատ թարմացում (GitHub)՝ մեկնարկին և 3 ժամը մեկ",
-            "Automatic update check (GitHub): at startup and every 3 hours");
+            "Automatic updates (GitHub): at startup and every 3 hours");
+        if (_githubTokenLostFromCopy)
+            updateBody.Controls.Add(CreateSecretNoticeBanner());
+        var currentVer = FileVersionInfo.GetVersionInfo(Application.ExecutablePath).FileVersion ?? "—";
+        updateBody.Controls.Add(BindText(new Label
+        {
+            AutoSize = true,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0, 0, 0, 10),
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(27, 125, 74)
+        }, $"Տեղադրված տարբերակ՝ {currentVer}", $"Installed version: {currentVer}"));
         var updateGrid = CreateTwoColumnActionTable();
         _updateUrl.Dock = DockStyle.Fill;
         _updateUrl.Margin = new Padding(0, 2, 10, 6);
@@ -879,7 +1018,7 @@ internal sealed class MainForm : Form
         _checkUpdateButton.Click += async (_, _) => await CheckForUpdatesNowAsync();
         updateGrid.Controls.Add(_updateUrl, 0, 0);
         updateGrid.Controls.Add(_checkUpdateButton, 1, 0);
-        var tokenLabel = BindText(new Label { AutoSize = true, Margin = new Padding(0, 2, 0, 3) },
+        var tokenLabel = BindText(new Label { AutoSize = true, Margin = new Padding(0, 4, 0, 3) },
             "GitHub Token (ըստ ցանկության՝ միայն private ռեպոյի համար)",
             "GitHub Token (optional, for private repositories only)");
         updateGrid.Controls.Add(tokenLabel, 0, 1);
@@ -894,14 +1033,16 @@ internal sealed class MainForm : Form
         {
             AutoSize = true,
             Dock = DockStyle.Top,
-            Margin = new Padding(0, 2, 0, 0),
+            Margin = new Padding(0, 4, 0, 0),
             ForeColor = Color.DimGray
-        }, "Թարմացումները ներբեռնվում են GitHub Release-ից (version.json և EpsonAM5000Monitor.exe)։ Token-ը պահվում է կոդավորված։ Տվյալները մնում են C:\\Mota-Printer պանակում։",
-           "Updates are downloaded from GitHub Releases (version.json and EpsonAM5000Monitor.exe). Token is stored encrypted. App data remains in C:\\Mota-Printer."));
-        stack.Controls.Add(updateCard);
+        }, "Թարմացումները ներբեռնվում են GitHub Release-ից (version.json և EpsonAM5000Monitor.exe)։ Տվյալները մնում են C:\\Mota-Printer պանակում։",
+           "Updates download from GitHub Releases (version.json and EpsonAM5000Monitor.exe). App data stays in C:\\Mota-Printer."));
+        AddSection("↻  Թարմացումներ", "↻  Updates", updateCard);
 
-        // 5. Google Sheets live sync card
+        // === Section 5: Google Sheets live sync ===
         var (sheetsCard, sheetsBody) = CreateSettingsCard("Google Sheets առցանց սինխրոնացում (live)", "Google Sheets live sync");
+        if (_sheetsSecretLostFromCopy)
+            sheetsBody.Controls.Add(CreateSecretNoticeBanner());
         BindText(_sheetsSyncEnabled, "Ավտոմատ ուղարկել թարմացումները Google Sheets (live)", "Automatically sync updates to Google Sheets (live)");
         _sheetsSyncEnabled.AutoSize = true;
         _sheetsSyncEnabled.Margin = new Padding(0, 0, 0, 8);
@@ -947,18 +1088,44 @@ internal sealed class MainForm : Form
         _sheetsSyncStatus.Margin = new Padding(0, 4, 0, 0);
         _sheetsSyncStatus.ForeColor = Color.DimGray;
         sheetsBody.Controls.Add(_sheetsSyncStatus);
-        stack.Controls.Add(sheetsCard);
+        AddSection("▦  Google Sheets", "▦  Google Sheets", sheetsCard);
 
-        // 6. Service control & uninstall card
+        // === Section 6: Portable Backup & Multi-PC Deployment ===
+        var (backupCard, backupBody) = CreateSettingsCard(
+            "Տեղափոխում և տեղադրում մի քանի համակարգչի վրա",
+            "Portable backup & multi-PC deployment");
+        backupBody.Controls.Add(BindText(new Label
+        {
+            AutoSize = true,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0, 0, 0, 12),
+            ForeColor = Color.DimGray
+        }, "Windows DPAPI-ի պատճառով պարզ պատճենելիս գաղտնաբառերը չեն տեղափոխվում այլ համակարգիչ։ Այստեղ կարող եք արտահանել AES-256 գաղտնագրված փաթեթ (.mpmcfg)՝ ներառելով բոլոր տպիչները, SMTP-ն, GitHub Token-ը, Google Sheets-ը և ցանկության դեպքում՝ ամբողջ հաշվետվության բազան։",
+           "Windows DPAPI binds passwords to one PC/user. Export an AES-256 encrypted bundle (.mpmcfg) with all printers, SMTP, GitHub token, Google Sheets sync, and optionally the full report database, then import it on any employee PC."));
+        var backupButtons = CreateWrapFlow();
+        var exportBundleBtn = BindText(new Button { Margin = new Padding(0, 0, 12, 8) }, "Արտահանել կարգավորումները (.mpmcfg)", "Export settings bundle (.mpmcfg)");
+        StyleActionButton(exportBundleBtn, minWidth: 250);
+        exportBundleBtn.Click += (_, _) => ExportPortableConfigBundle();
+        var importBundleBtn = BindText(new Button { Margin = new Padding(0, 0, 12, 8) }, "Ներմուծել կարգավորումները (.mpmcfg)", "Import settings bundle (.mpmcfg)");
+        StyleActionButton(importBundleBtn, minWidth: 250);
+        importBundleBtn.Click += (_, _) => ImportPortableConfigBundle();
+        var openDataDirBtn = BindText(new Button { Margin = new Padding(0, 0, 12, 8) }, "Բացել C:\\Mota-Printer պանակը", "Open C:\\Mota-Printer folder");
+        StyleActionButton(openDataDirBtn, minWidth: 210);
+        openDataDirBtn.Click += (_, _) => OpenMonthlyFolder();
+        backupButtons.Controls.AddRange([exportBundleBtn, importBundleBtn, openDataDirBtn]);
+        backupBody.Controls.Add(backupButtons);
+        AddSection("⇅  Տեղափոխում", "⇅  Backup & Deploy", backupCard);
+
+        // === Section 7: System / Danger zone ===
         var (controlCard, controlBody) = CreateSettingsCard("Ծրագրի կառավարում և ինքնաջնջում", "Service control & uninstall", Color.FromArgb(140, 35, 35));
         var controlButtons = CreateWrapFlow();
         BindText(_stopExitButton, "Կանգնեցնել և փակել ծրագիրը", "Stop & Exit");
         StyleActionButton(_stopExitButton, minWidth: 210);
-        _stopExitButton.Margin = new Padding(0, 0, 12, 6);
+        _stopExitButton.Margin = new Padding(0, 0, 12, 8);
         _stopExitButton.Click += (_, _) => ConfirmStopAndExit();
         BindText(_selfDeleteButton, "Կանգնեցնել և ինքնաջնջել ծրագիրը", "Stop & Self-delete");
         StyleActionButton(_selfDeleteButton, minWidth: 230);
-        _selfDeleteButton.Margin = new Padding(0, 0, 12, 6);
+        _selfDeleteButton.Margin = new Padding(0, 0, 12, 8);
         _selfDeleteButton.Click += (_, _) => ConfirmStopAndSelfDelete();
         controlButtons.Controls.AddRange([_stopExitButton, _selfDeleteButton]);
         controlBody.Controls.Add(controlButtons);
@@ -966,14 +1133,266 @@ internal sealed class MainForm : Form
         {
             AutoSize = true,
             Dock = DockStyle.Top,
-            Margin = new Padding(0, 2, 0, 0),
+            Margin = new Padding(0, 4, 0, 0),
             ForeColor = Color.DimGray
-        }, "Ծրագիրը կարելի է փակել միայն Կարգավորումներ էջից։ «Ինքնաջնջել» կոճակը կանգնեցնում է սերվիսը, հեռացնում ավտոմատ մեկնարկը, shortcut-ները և ջնջում ծրագրի ֆայլերը։",
-           "The application can only be closed from Settings. Self-delete stops the service, removes startup and shortcuts, and deletes the application files."));
-        stack.Controls.Add(controlCard);
+        }, "Ծրագիրը կարելի է փակել միայն այստեղից։ «Ինքնաջնջել» կոճակը կանգնեցնում է սերվիսը, հեռացնում ավտոմատ մեկնարկը, shortcut-ները և ջնջում ծրագրի ֆայլերը։",
+           "The application can only be closed from here. Self-delete stops the service, removes startup and shortcuts, and deletes the application files."));
+        AddSection("⏻  Կառավարում", "⏻  System", controlCard, danger: true);
 
-        page.Controls.Add(stack);
+        shell.Controls.Add(sidebar, 0, 0);
+        shell.Controls.Add(contentHost, 1, 0);
+        page.Controls.Add(shell);
+
+        SelectSettingsSection(0);
         return page;
+    }
+
+    private void SelectSettingsSection(int index)
+    {
+        if (index < 0 || index >= _settingsNavItems.Count) return;
+        _selectedSettingsIndex = index;
+        for (var i = 0; i < _settingsNavItems.Count; i++)
+        {
+            var (btn, section) = _settingsNavItems[i];
+            var active = i == index;
+            var isDanger = Equals(btn.Tag, "danger");
+            section.Visible = active;
+            btn.BackColor = active
+                ? (isDanger ? Color.FromArgb(255, 236, 236) : Color.FromArgb(232, 241, 251))
+                : Color.White;
+            btn.ForeColor = isDanger
+                ? Color.Firebrick
+                : (active ? Color.FromArgb(24, 72, 134) : Color.FromArgb(40, 56, 74));
+            btn.Font = new Font("Segoe UI", 9.5f, active ? FontStyle.Bold : FontStyle.Regular);
+        }
+    }
+
+    private Label CreateSecretNoticeBanner() => BindText(new Label
+    {
+        AutoSize = true,
+        Dock = DockStyle.Top,
+        BackColor = Color.FromArgb(255, 244, 214),
+        ForeColor = Color.FromArgb(128, 82, 0),
+        Padding = new Padding(10, 6, 10, 6),
+        Margin = new Padding(0, 0, 0, 10)
+    }, "⚠ Պահված գաղտնաբառը կոդավորված էր այլ համակարգչի/օգտատիրոջ կողմից։ Նորից մուտքագրեք այն կամ ներմուծեք .mpmcfg փաթեթը «Տեղափոխում» բաժնից։",
+       "⚠ The saved secret was encrypted on another PC/user. Re-enter it here or import your .mpmcfg bundle from Backup & Deploy.");
+
+    private void PopulatePrinterTypeCombo()
+    {
+        var previousIndex = _printerType.SelectedIndex;
+        _printerType.Items.Clear();
+        foreach (var key in _printerTypeKeys)
+            _printerType.Items.Add(MonitorService.FormatPrinterType(key));
+        _printerType.SelectedIndex = previousIndex >= 0 && previousIndex < _printerType.Items.Count ? previousIndex : 0;
+    }
+
+    private string SelectedPrinterTypeKey() =>
+        _printerType.SelectedIndex >= 0 && _printerType.SelectedIndex < _printerTypeKeys.Count
+            ? _printerTypeKeys[_printerType.SelectedIndex]
+            : MonitorService.PrinterTypes.EpsonAmSeries;
+
+    private void UpdatePrinterTypeFieldsVisibility()
+    {
+        var type = SelectedPrinterTypeKey();
+        var isEpson = type == MonitorService.PrinterTypes.EpsonAmSeries;
+        var isSnmp = type == MonitorService.PrinterTypes.SnmpGeneric;
+        var isWindowsOnly = type == MonitorService.PrinterTypes.WindowsQueueOnly;
+        if (_printerAddressFieldHost is not null) _printerAddressFieldHost.Visible = !isWindowsOnly;
+        if (_printerSnmpFieldHost is not null) _printerSnmpFieldHost.Visible = isSnmp || isEpson;
+        if (_printerWebFieldsHost is not null) _printerWebFieldsHost.Visible = isEpson;
+        _syncJobHistoryButton.Visible = isEpson;
+    }
+
+    private void RemoveSelectedPrinter()
+    {
+        if (_printerGrid.SelectedRows.Count == 0) return;
+        var id = Convert.ToString(_printerGrid.SelectedRows[0].Cells["id"].Value);
+        var name = Convert.ToString(_printerGrid.SelectedRows[0].Cells["name"].Value);
+        if (string.IsNullOrWhiteSpace(id)) return;
+        var confirm = MessageBox.Show(this,
+            AppText.Pick($"Հեռացնե՞լ «{name}» տպիչը ցանկից։", $"Remove printer '{name}'?"),
+            AppText.Pick("Հեռացնել տպիչը", "Remove printer"),
+            MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (confirm != DialogResult.Yes) return;
+        try
+        {
+            _monitor.RemovePrinter(id);
+            if (_editingPrinterId == id) CancelPrinterEdit();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, AppText.Pick("Սխալ", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ExportPortableConfigBundle()
+    {
+        var input = PromptForPassphrase(isExport: true, out var includeData);
+        if (input is null) return;
+        using var dialog = new SaveFileDialog
+        {
+            Filter = AppText.Pick("Կարգավորումների փաթեթ (*.mpmcfg)|*.mpmcfg", "Settings bundle (*.mpmcfg)|*.mpmcfg"),
+            FileName = $"printer-monitor-config-{DateTime.Now:yyyyMMdd}.mpmcfg",
+            DefaultExt = "mpmcfg",
+            AddExtension = true
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            PersistPreferences();
+            var bundle = new PortableConfigManager.PortableBundle
+            {
+                Preferences = new PortableConfigManager.PortablePreferences
+                {
+                    Language = _language.SelectedItem?.ToString() == "English" ? "English" : "Հայերեն",
+                    PollMinutes = (int)_pollMinutes.Value,
+                    ReportTimes = _reportTimes.OrderBy(t => t).ToList(),
+                    EmailEnabled = _emailEnabled.Checked,
+                    SmtpHost = _smtpHost.Text.Trim(),
+                    SmtpPort = (int)_smtpPort.Value,
+                    SmtpUser = _smtpUser.Text.Trim(),
+                    SmtpPassword = _smtpPassword.Text,
+                    EmailRecipient = _emailRecipient.Text.Trim(),
+                    EmailSendTime = _emailSendTime.Value.ToString("HH:mm"),
+                    UpdateUrl = _updateUrl.Text.Trim(),
+                    GitHubToken = _updateToken.Text.Trim(),
+                    SheetsSyncEnabled = _sheetsSyncEnabled.Checked,
+                    SheetsWebAppUrl = _sheetsWebAppUrl.Text.Trim(),
+                    SheetsSecret = _sheetsSecret.Text.Trim()
+                },
+                Printers = _monitor.ExportPortablePrinters()
+            };
+            PortableConfigManager.ExportToFile(dialog.FileName, bundle, input, includeData);
+            MessageBox.Show(this,
+                AppText.Pick(
+                    $"Գաղտնագրված փաթեթը պահպանվեց։ Ներմուծեք այն մյուս համակարգիչներում՝ «Տեղափոխում» բաժնից։\n{dialog.FileName}",
+                    $"Encrypted settings bundle saved. Import it on other PCs from Backup & Deploy.\n{dialog.FileName}"),
+                AppText.Pick("Արտահանումը ավարտվեց", "Export complete"),
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, AppText.Pick("Արտահանման սխալ", "Export error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void ImportPortableConfigBundle()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Filter = AppText.Pick("Կարգավորումների փաթեթ (*.mpmcfg)|*.mpmcfg", "Settings bundle (*.mpmcfg)|*.mpmcfg"),
+            DefaultExt = "mpmcfg"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var passphrase = PromptForPassphrase(isExport: false, out _);
+        if (passphrase is null) return;
+        try
+        {
+            var bundle = PortableConfigManager.ImportFromFile(dialog.FileName, passphrase);
+            var prefs = bundle.Preferences;
+            _language.SelectedIndex = string.Equals(prefs.Language, "English", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            _pollMinutes.Value = Math.Clamp(prefs.PollMinutes, 1, 60);
+            _reportTimes = NormalizeReportTimes(prefs.ReportTimes);
+            RefreshReportTimesList();
+            _emailEnabled.Checked = prefs.EmailEnabled;
+            _smtpHost.Text = prefs.SmtpHost;
+            _smtpPort.Value = Math.Clamp(prefs.SmtpPort, 1, 65535);
+            _smtpUser.Text = prefs.SmtpUser;
+            _smtpPassword.Text = prefs.SmtpPassword;
+            _emailRecipient.Text = prefs.EmailRecipient;
+            _emailSendTime.Value = DateTime.Today.Add(ParseClock(prefs.EmailSendTime, "09:00"));
+            _updateUrl.Text = string.IsNullOrWhiteSpace(prefs.UpdateUrl) ? DefaultUpdateUrl : prefs.UpdateUrl;
+            _updateToken.Text = prefs.GitHubToken;
+            _sheetsSyncEnabled.Checked = prefs.SheetsSyncEnabled;
+            _sheetsWebAppUrl.Text = prefs.SheetsWebAppUrl;
+            _sheetsSecret.Text = prefs.SheetsSecret;
+            _smtpPasswordLostFromCopy = false;
+            _githubTokenLostFromCopy = false;
+            _sheetsSecretLostFromCopy = false;
+            PersistPreferences();
+            _monitor.ImportPortablePrinters(bundle.Printers);
+            if (bundle.DataFilesBase64 is { Count: > 0 })
+            {
+                PortableConfigManager.RestoreDataFiles(bundle.DataFilesBase64);
+                MessageBox.Show(this,
+                    AppText.Pick(
+                        "Կարգավորումները, գաղտնաբառերը, տպիչները և հաշվետվության բազան ներմուծված են։ Վերագործարկեք ծրագիրը՝ ամբողջ բազան բեռնելու համար։",
+                        "Settings, passwords, printers, and report database imported. Restart the app to load the restored database."),
+                    AppText.Pick("Ներմուծումն ավարտվեց", "Import complete"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else
+            {
+                _sheetsDirty = true;
+                _nextSheetsSyncUtc = DateTime.MinValue;
+                MessageBox.Show(this,
+                    AppText.Pick(
+                        "Բոլոր կարգավորումները, գաղտնաբառերը և տպիչները հաջողությամբ ներմուծվեցին և կոդավորվեցին այս համակարգչի համար։",
+                        "All settings, passwords, and printers were imported and re-encrypted for this PC."),
+                    AppText.Pick("Ներմուծումն ավարտվեց", "Import complete"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, AppText.Pick("Ներմուծման սխալ", "Import error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private string? PromptForPassphrase(bool isExport, out bool includeData)
+    {
+        includeData = false;
+        using var dialog = new Form
+        {
+            Text = isExport
+                ? AppText.Pick("Փաթեթի գաղտնաբառ", "Bundle passphrase")
+                : AppText.Pick("Մուտքագրեք գաղտնաբառը", "Enter passphrase"),
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(14),
+            BackColor = Color.White,
+            Font = Font
+        };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1 };
+        layout.Controls.Add(new Label
+        {
+            AutoSize = true,
+            MaximumSize = new Size(LogicalToDeviceUnits(380), 0),
+            Text = isExport
+                ? AppText.Pick("Սահմանեք գաղտնաբառ (առնվազն 6 նիշ)՝ փաթեթը պաշտպանելու համար։ Նույն գաղտնաբառը պետք կգա ներմուծելիս։",
+                    "Set a passphrase (min. 6 characters) to encrypt this bundle. You will need it when importing.")
+                : AppText.Pick("Մուտքագրեք .mpmcfg փաթեթի գաղտնաբառը։", "Enter the passphrase for this .mpmcfg bundle."),
+            Margin = new Padding(0, 0, 0, 8)
+        });
+        var box = new TextBox { UseSystemPasswordChar = true, Width = LogicalToDeviceUnits(340), Margin = new Padding(0, 0, 0, 8) };
+        layout.Controls.Add(box);
+        CheckBox? dataCheck = null;
+        if (isExport)
+        {
+            dataCheck = new CheckBox
+            {
+                AutoSize = true,
+                Text = AppText.Pick("Ներառել նաև հաշվետվության բազան (օրական/ամսական/պատմություն)", "Also include report database (daily/monthly/history)"),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            layout.Controls.Add(dataCheck);
+        }
+        var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Top };
+        var ok = new Button { Text = AppText.Pick("Հաստատել", "OK"), DialogResult = DialogResult.OK, AutoSize = true, Padding = new Padding(14, 4, 14, 4) };
+        var cancel = new Button { Text = AppText.Pick("Չեղարկել", "Cancel"), DialogResult = DialogResult.Cancel, AutoSize = true, Padding = new Padding(14, 4, 14, 4) };
+        buttons.Controls.AddRange([cancel, ok]);
+        layout.Controls.Add(buttons);
+        dialog.Controls.Add(layout);
+        dialog.AcceptButton = ok;
+        dialog.CancelButton = cancel;
+        if (dialog.ShowDialog(this) != DialogResult.OK) return null;
+        includeData = dataCheck?.Checked ?? false;
+        return box.Text;
     }
 
     private (Panel Card, TableLayoutPanel Body) CreateSettingsCard(string? titleHy, string? titleEn, Color? titleColor = null)
@@ -1336,15 +1755,22 @@ internal sealed class MainForm : Form
         return Convert.ToBase64String(encrypted);
     }
 
-    private static string UnprotectPassword(string protectedPassword)
+    private static string UnprotectPassword(string protectedPassword) => UnprotectPassword(protectedPassword, out _);
+
+    private static string UnprotectPassword(string protectedPassword, out bool failedToDecrypt)
     {
+        failedToDecrypt = false;
         if (string.IsNullOrWhiteSpace(protectedPassword)) return "";
         try
         {
             var bytes = ProtectedData.Unprotect(Convert.FromBase64String(protectedPassword), null, DataProtectionScope.CurrentUser);
             return Encoding.UTF8.GetString(bytes);
         }
-        catch { return ""; }
+        catch
+        {
+            failedToDecrypt = true;
+            return "";
+        }
     }
 
     private static TimeSpan ParseClock(string value, string fallback) =>
@@ -2059,6 +2485,7 @@ internal sealed class MainForm : Form
             "invalid" => AppText.Pick("Օֆլայն · սխալ հասցե", "Offline · invalid address"),
             "timeout" => AppText.Pick("Օֆլայն · ժամանակը լրացավ", "Offline · timeout"),
             "refused" => AppText.Pick("Օֆլայն · կապը մերժվեց", "Offline · refused"),
+            "local" => AppText.Pick("Տեղական / USB", "Local / USB"),
             _ => AppText.Pick("Օֆլայն", "Offline")
         };
     }
@@ -2130,6 +2557,8 @@ internal sealed class MainForm : Form
         var en = _language.SelectedIndex == 1;
         AppText.SetLanguage(en);
         foreach (var apply in _languageBindings) apply();
+        SelectSettingsSection(_selectedSettingsIndex);
+        _suppliesPanel.ApplyLanguage();
         RefreshDailyReport();
         RefreshMonthlyReport();
         if (_printerGrid.Columns.Count > 0) DisplayPrinters(_monitor.GetPrinters());
@@ -2405,10 +2834,18 @@ internal sealed class MainForm : Form
                 ? currentState
                 : null;
             var status = state?.Format() ?? AppText.Pick("Ստուգում եմ…", "Checking…");
-            var webLoginText = printer.HasWebConfigPassword
-                ? AppText.Pick("Միացված է", "Configured")
-                : AppText.Pick("Չկա", "Not set");
-            var index = _printerGrid.Rows.Add(printer.Id, printer.Name, printer.Address, printer.QueueMatch, webLoginText, status);
+            var webLoginText = string.Equals(printer.PrinterType, MonitorService.PrinterTypes.EpsonAmSeries, StringComparison.OrdinalIgnoreCase)
+                ? (printer.HasWebConfigPassword ? AppText.Pick("Միացված է", "Configured") : AppText.Pick("Չկա", "Not set"))
+                : "—";
+            var addrText = string.IsNullOrWhiteSpace(printer.Address) ? "USB / Local" : printer.Address;
+            var index = _printerGrid.Rows.Add(
+                printer.Id,
+                printer.Name,
+                MonitorService.FormatPrinterType(printer.PrinterType),
+                addrText,
+                printer.QueueMatch,
+                webLoginText,
+                status);
             ApplyPrinterConnectionStyle(_printerGrid.Rows[index].Cells["connection"], state);
         }
         if (_editingPrinterId is not null)
@@ -2460,6 +2897,8 @@ internal sealed class MainForm : Form
 
     private static async Task<PrinterConnectionState> ProbePrinterConnectionAsync(string address, CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(address))
+            return new PrinterConnectionState(true, "local");
         var normalized = address.Contains("://", StringComparison.Ordinal) ? address : "https://" + address;
         if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
             return new PrinterConnectionState(false, "invalid");
@@ -2520,11 +2959,13 @@ internal sealed class MainForm : Form
         try
         {
             string? targetPrinterId;
-            var hasNewPassword = !string.IsNullOrWhiteSpace(_printerWebPassword.Text);
+            var selectedType = SelectedPrinterTypeKey();
+            var isEpson = selectedType == MonitorService.PrinterTypes.EpsonAmSeries;
+            var hasNewPassword = isEpson && !string.IsNullOrWhiteSpace(_printerWebPassword.Text);
             if (_editingPrinterId is null)
             {
                 _monitor.AddPrinter(_printerName.Text, _printerAddress.Text, _queueMatch.Text,
-                    _printerWebUser.Text, _printerWebPassword.Text);
+                    _printerWebUser.Text, _printerWebPassword.Text, selectedType, _snmpCommunity.Text);
                 targetPrinterId = _monitor.GetPrinters().LastOrDefault()?.Id;
                 MessageBox.Show(this,
                     AppText.Pick("Տպիչն ավելացված է։ Կապի և հաշվիչների ստուգումը սկսվում է անմիջապես։", "Printer added. Connection and counter checks are starting now."),
@@ -2535,13 +2976,14 @@ internal sealed class MainForm : Form
             {
                 targetPrinterId = _editingPrinterId;
                 _monitor.UpdatePrinter(_editingPrinterId, _printerName.Text, _printerAddress.Text, _queueMatch.Text,
-                    _printerWebUser.Text, _printerWebPassword.Text);
+                    _printerWebUser.Text, _printerWebPassword.Text, false, selectedType, _snmpCommunity.Text);
                 MessageBox.Show(this,
                     AppText.Pick("Տպիչի տվյալները պահպանված են։", "Printer details have been saved."),
                     AppText.Pick("Պատրաստ է", "Done"),
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             CancelPrinterEdit();
+            _ = RefreshPrinterSuppliesAsync();
             if (hasNewPassword && !string.IsNullOrWhiteSpace(targetPrinterId))
                 await SyncSelectedPrinterJobHistoryAsync(targetPrinterId);
         }
@@ -2601,11 +3043,15 @@ internal sealed class MainForm : Form
         var printer = _monitor.GetPrinters().FirstOrDefault(p => p.Id == id);
         if (printer is null) return;
         _editingPrinterId = printer.Id;
+        var typeIndex = _printerTypeKeys.FindIndex(k => string.Equals(k, printer.PrinterType, StringComparison.OrdinalIgnoreCase));
+        _printerType.SelectedIndex = typeIndex >= 0 ? typeIndex : 0;
         _printerName.Text = printer.Name;
         _printerAddress.Text = printer.Address;
         _queueMatch.Text = printer.QueueMatch;
+        _snmpCommunity.Text = string.IsNullOrWhiteSpace(printer.SnmpCommunity) ? "public" : printer.SnmpCommunity;
         _printerWebUser.Text = printer.WebConfigUsername;
         _printerWebPassword.Clear();
+        UpdatePrinterTypeFieldsVisibility();
         UpdateSavePrinterButtonText();
         _cancelEdit.Visible = true;
         _printerName.Focus();
@@ -2614,11 +3060,14 @@ internal sealed class MainForm : Form
     private void CancelPrinterEdit()
     {
         _editingPrinterId = null;
+        _printerType.SelectedIndex = 0;
         _printerName.Clear();
         _printerAddress.Clear();
         _queueMatch.Clear();
+        _snmpCommunity.Text = "public";
         _printerWebUser.Clear();
         _printerWebPassword.Clear();
+        UpdatePrinterTypeFieldsVisibility();
         UpdateSavePrinterButtonText();
         _cancelEdit.Visible = false;
     }
