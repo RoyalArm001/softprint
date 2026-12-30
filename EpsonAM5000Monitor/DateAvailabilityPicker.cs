@@ -29,8 +29,10 @@ internal sealed class DateAvailabilityPicker : UserControl
 
     public DateAvailabilityPicker()
     {
-        Height = 34;
-        MinimumSize = new Size(150, 34);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        MinimumSize = new Size(150, 30);
+        Height = 32;
         BackColor = Color.White;
 
         _dateText.Dock = DockStyle.Fill;
@@ -46,11 +48,20 @@ internal sealed class DateAvailabilityPicker : UserControl
         _calendarButton.Text = "▼";
         _calendarButton.AccessibleName = AppText.Pick("Բացել օրացույցը", "Open calendar");
         _calendarButton.Font = new Font("Segoe UI", 8);
+        _calendarButton.FlatStyle = FlatStyle.Flat;
+        _calendarButton.FlatAppearance.BorderColor = Color.FromArgb(198, 210, 224);
         _calendarButton.Click += (_, _) => OpenPopup();
 
         Controls.Add(_dateText);
         Controls.Add(_calendarButton);
         UpdateDateText();
+    }
+
+    protected override void OnLayout(LayoutEventArgs e)
+    {
+        base.OnLayout(e);
+        var desiredHeight = Math.Max(LogicalToDeviceUnits(30), _dateText.PreferredHeight + LogicalToDeviceUnits(4));
+        if (Height < desiredHeight) Height = desiredHeight;
     }
 
     public void SetAvailableDates(IReadOnlySet<string> dates)
@@ -106,51 +117,61 @@ internal sealed class DateAvailabilityPopup : Form
         _month = new DateTime(selectedDate.Year, selectedDate.Month, 1);
         _culture = GetCalendarCulture();
 
+        AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96F, 96F);
         FormBorderStyle = FormBorderStyle.FixedToolWindow;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        ClientSize = new Size(300, 278);
         BackColor = Color.White;
         Padding = new Padding(8);
 
-        var previous = CreateNavigationButton("‹", AppText.Pick("Նախորդ ամիս", "Previous month"));
-        previous.SetBounds(4, 5, 34, 30);
-        previous.Click += (_, _) => ChangeMonth(-1);
+        var scale = Math.Max(1f, DeviceDpi / 96f);
+        int Px(int value) => (int)Math.Round(value * scale);
 
-        _monthLabel.SetBounds(42, 5, 208, 30);
-        _monthLabel.TextAlign = ContentAlignment.MiddleCenter;
-        _monthLabel.Font = new Font("Segoe UI", 10, FontStyle.Bold);
-        _monthLabel.ForeColor = Color.FromArgb(35, 84, 135);
+        var navSize = Px(34);
+        var headerHeight = Px(32);
 
-        var next = CreateNavigationButton("›", AppText.Pick("Հաջորդ ամիս", "Next month"));
-        next.SetBounds(254, 5, 34, 30);
-        next.Click += (_, _) => ChangeMonth(1);
-
-        _grid = new AvailabilityMonthGrid(_month, selectedDate, availableDates, _culture)
-        {
-            Location = new Point(7, 40),
-            Size = new Size(280, 198),
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
-        };
+        _grid = new AvailabilityMonthGrid(_month, selectedDate, availableDates, _culture, scale);
         _grid.DateSelected += date =>
         {
             DateSelected?.Invoke(date);
             Close();
         };
 
+        var gridWidth = _grid.PreferredWidth;
+        var gridHeight = _grid.PreferredHeight;
+        var contentWidth = Math.Max(gridWidth, Px(280));
+        var pad = Px(8);
+
+        var previous = CreateNavigationButton("‹", AppText.Pick("Նախորդ ամիս", "Previous month"));
+        previous.SetBounds(pad, pad, navSize, headerHeight);
+        previous.Click += (_, _) => ChangeMonth(-1);
+
+        _monthLabel.SetBounds(pad + navSize, pad, contentWidth - (navSize * 2), headerHeight);
+        _monthLabel.TextAlign = ContentAlignment.MiddleCenter;
+        _monthLabel.Font = new Font("Segoe UI", 10, FontStyle.Bold);
+        _monthLabel.ForeColor = Color.FromArgb(35, 84, 135);
+
+        var next = CreateNavigationButton("›", AppText.Pick("Հաջորդ ամիս", "Next month"));
+        next.SetBounds(pad + contentWidth - navSize, pad, navSize, headerHeight);
+        next.Click += (_, _) => ChangeMonth(1);
+
+        _grid.SetBounds(pad + (contentWidth - gridWidth) / 2, pad + headerHeight + Px(4), gridWidth, gridHeight);
+
         var legend = new FlowLayoutPanel
         {
-            Location = new Point(12, 244),
-            Size = new Size(276, 24),
+            Location = new Point(pad + Px(4), _grid.Bottom + Px(6)),
+            Size = new Size(contentWidth, Px(26)),
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             BackColor = Color.Transparent,
             Padding = Padding.Empty,
             Margin = Padding.Empty
         };
-        legend.Controls.Add(CreateLegendItem(Color.FromArgb(221, 245, 228), AppText.Pick("Տվյալ կա", "Data")));
-        legend.Controls.Add(CreateLegendItem(Color.FromArgb(253, 228, 228), AppText.Pick("Դատարկ", "Empty")));
+        legend.Controls.Add(CreateLegendItem(Color.FromArgb(221, 245, 228), AppText.Pick("Տվյալ կա", "Data"), Px(15)));
+        legend.Controls.Add(CreateLegendItem(Color.FromArgb(253, 228, 228), AppText.Pick("Դատարկ", "Empty"), Px(15)));
 
+        ClientSize = new Size(contentWidth + pad * 2, legend.Bottom + pad);
         Controls.AddRange([previous, _monthLabel, next, _grid, legend]);
         UpdateMonthLabel();
         Deactivate += (_, _) => Close();
@@ -179,24 +200,23 @@ internal sealed class DateAvailabilityPopup : Form
         Cursor = Cursors.Hand
     };
 
-    private static Control CreateLegendItem(Color color, string text)
+    private static Control CreateLegendItem(Color color, string text, int swatchSize)
     {
         var item = new FlowLayoutPanel
         {
             AutoSize = true,
-            Height = 22,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Margin = new Padding(0, 0, 18, 0),
+            Margin = new Padding(0, 0, swatchSize, 0),
             Padding = Padding.Empty
         };
         item.Controls.Add(new Panel
         {
             BackColor = color,
             BorderStyle = BorderStyle.FixedSingle,
-            Size = new Size(15, 15),
-            Margin = new Padding(0, 3, 5, 0)
+            Size = new Size(swatchSize, swatchSize),
+            Margin = new Padding(0, 2, 5, 0)
         });
         item.Controls.Add(new Label
         {
@@ -204,7 +224,7 @@ internal sealed class DateAvailabilityPopup : Form
             Text = text,
             ForeColor = Color.FromArgb(65, 75, 88),
             Font = new Font("Segoe UI", 8.5f),
-            Margin = new Padding(0, 2, 0, 0)
+            Margin = new Padding(0, 1, 0, 0)
         });
         return item;
     }
@@ -219,19 +239,25 @@ internal sealed class DateAvailabilityPopup : Form
 
 internal sealed class AvailabilityMonthGrid : Control
 {
-    private const int WeekdayHeaderHeight = 24;
-    private const int CellHeight = 28;
-    private const int CellWidth = 40;
+    private readonly int _weekdayHeaderHeight;
+    private readonly int _cellHeight;
+    private readonly int _cellWidth;
     private readonly CultureInfo _culture;
     private readonly DayOfWeek _firstDayOfWeek;
     private IReadOnlySet<string> _availableDates;
     private DateTime _month;
     private DateTime _selectedDate;
 
+    public int PreferredWidth => _cellWidth * 7;
+    public int PreferredHeight => _weekdayHeaderHeight + (_cellHeight * 6) + 2;
+
     public event Action<DateTime>? DateSelected;
 
-    public AvailabilityMonthGrid(DateTime month, DateTime selectedDate, IReadOnlySet<string> availableDates, CultureInfo culture)
+    public AvailabilityMonthGrid(DateTime month, DateTime selectedDate, IReadOnlySet<string> availableDates, CultureInfo culture, float scale = 1f)
     {
+        _weekdayHeaderHeight = (int)Math.Round(24 * scale);
+        _cellHeight = (int)Math.Round(28 * scale);
+        _cellWidth = (int)Math.Round(40 * scale);
         _month = new DateTime(month.Year, month.Month, 1);
         _selectedDate = selectedDate.Date;
         _availableDates = availableDates;
@@ -275,7 +301,7 @@ internal sealed class AvailabilityMonthGrid : Control
             var index = ((int)_firstDayOfWeek + col) % 7;
             var name = dayNames[index];
             if (name.Length > 2) name = name[..2];
-            var header = new Rectangle(col * CellWidth, 0, CellWidth, WeekdayHeaderHeight);
+            var header = new Rectangle(col * _cellWidth, 0, _cellWidth, _weekdayHeaderHeight);
             TextRenderer.DrawText(e.Graphics, name, weekdayFont, header, Color.FromArgb(92, 103, 116),
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
         }
@@ -289,7 +315,7 @@ internal sealed class AvailabilityMonthGrid : Control
             var date = firstCellDate.AddDays(index);
             var row = index / 7;
             var col = index % 7;
-            var rect = new Rectangle(col * CellWidth + 1, WeekdayHeaderHeight + row * CellHeight + 1, CellWidth - 2, CellHeight - 2);
+            var rect = new Rectangle(col * _cellWidth + 1, _weekdayHeaderHeight + row * _cellHeight + 1, _cellWidth - 2, _cellHeight - 2);
             var hasData = _availableDates.Contains(date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
             var adjacentMonth = date.Month != _month.Month || date.Year != _month.Year;
             var background = hasData ? greenBrush : redBrush;
@@ -314,15 +340,15 @@ internal sealed class AvailabilityMonthGrid : Control
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e);
-        var y = e.Y - WeekdayHeaderHeight;
-        if (e.Button != MouseButtons.Left || y < 0 || e.X < 0 || e.X >= 7 * CellWidth) return;
-        var row = y / CellHeight;
+        var y = e.Y - _weekdayHeaderHeight;
+        if (e.Button != MouseButtons.Left || y < 0 || e.X < 0 || e.X >= 7 * _cellWidth) return;
+        var row = y / _cellHeight;
         if (row >= 6) return;
 
         var firstOfMonth = new DateTime(_month.Year, _month.Month, 1);
         var offset = ((int)firstOfMonth.DayOfWeek - (int)_firstDayOfWeek + 7) % 7;
         var firstCellDate = firstOfMonth.AddDays(-offset);
-        var index = row * 7 + e.X / CellWidth;
+        var index = row * 7 + e.X / _cellWidth;
         var selected = firstCellDate.AddDays(index);
         _selectedDate = selected.Date;
         Invalidate();

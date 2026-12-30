@@ -110,6 +110,7 @@ internal sealed class MainForm : Form
     public MainForm(bool startHidden = false, EventWaitHandle? showEvent = null, EventWaitHandle? stopEvent = null)
     {
         _startHidden = startHidden;
+        SuspendLayout();
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
         if (showEvent is not null)
@@ -139,9 +140,13 @@ internal sealed class MainForm : Form
 
         _languageBindings.Add(() => Text = AppText.Pick("Epson տպիչների մոնիտոր", "Epson Printer Monitor"));
         Icon = _appIcon;
-        Width = 1200;
-        Height = 900;
-        MinimumSize = new Size(900, 620);
+        var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+        ClientSize = new Size(
+            Math.Min(LogicalToDeviceUnits(1200), Math.Max(LogicalToDeviceUnits(860), workArea.Width - LogicalToDeviceUnits(48))),
+            Math.Min(LogicalToDeviceUnits(860), Math.Max(LogicalToDeviceUnits(580), workArea.Height - LogicalToDeviceUnits(48))));
+        MinimumSize = new Size(
+            Math.Min(LogicalToDeviceUnits(860), workArea.Width),
+            Math.Min(LogicalToDeviceUnits(580), workArea.Height));
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
@@ -150,25 +155,55 @@ internal sealed class MainForm : Form
             ShowInTaskbar = false;
             WindowState = FormWindowState.Minimized;
         }
-        else
+        else if (workArea.Width >= LogicalToDeviceUnits(1500) && workArea.Height >= LogicalToDeviceUnits(820))
         {
-            var workArea = Screen.FromPoint(Cursor.Position).WorkingArea;
-            if (workArea.Width >= 1600 && workArea.Height >= 850)
-                WindowState = FormWindowState.Maximized;
+            WindowState = FormWindowState.Maximized;
         }
         BackColor = Color.FromArgb(246, 248, 251);
         Font = new Font("Segoe UI", 9);
 
-        var logo = new Panel { Location = new Point(20, 10), Size = new Size(46, 46), BackColor = Color.Transparent };
+        var rootLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            Padding = new Padding(14, 10, 14, 8),
+            BackColor = BackColor
+        };
+        rootLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        rootLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        rootLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        rootLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var headerLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 2,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0, 0, 0, 8),
+            BackColor = Color.Transparent
+        };
+        headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        headerLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        headerLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var logo = new Panel { Size = new Size(48, 48), Margin = new Padding(0, 2, 12, 0), BackColor = Color.Transparent };
         logo.Paint += (_, e) => AppLogo.Draw(e.Graphics, logo.ClientRectangle);
         var heading = BindText(new Label
         {
-            Location = new Point(82, 10),
-            Size = new Size(1000, 44),
-            Font = new Font("Segoe UI", 16, FontStyle.Bold), ForeColor = Color.FromArgb(35, 84, 135)
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.BottomLeft,
+            Margin = new Padding(0, 0, 0, 2),
+            Font = new Font("Segoe UI", 16, FontStyle.Bold),
+            ForeColor = Color.FromArgb(35, 84, 135)
         }, "Տպիչների հաշվետվության ծրագիր", "Printer Report Monitor");
-        _status.SetBounds(22, 58, 1120, 26);
-        _status.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+        _status.AutoSize = true;
+        _status.Dock = DockStyle.Fill;
+        _status.Margin = new Padding(0, 2, 0, 0);
         _status.Font = new Font("Segoe UI", 9);
         _status.AutoEllipsis = true;
         _languageBindings.Add(() =>
@@ -176,8 +211,17 @@ internal sealed class MainForm : Form
             if (!_monitorStarted && !_checkingPrintLog)
                 _status.Text = AppText.Pick("Միացնում եմ մոնիտորը…", "Starting monitor…");
         });
+        headerLayout.Controls.Add(logo, 0, 0);
+        headerLayout.SetRowSpan(logo, 2);
+        headerLayout.Controls.Add(heading, 1, 0);
+        headerLayout.Controls.Add(_status, 1, 1);
 
-        var tabs = new TabControl { Location = new Point(16, 94), Size = new Size(1145, 690), Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right, Font = new Font("Segoe UI", 10) };
+        var tabs = new TabControl
+        {
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            Font = new Font("Segoe UI", 10)
+        };
         tabs.TabPages.Add(BuildDailyReportPage());
         tabs.TabPages.Add(BuildReportPage());
         var settingsPage = BuildSettingsPage(savedSettings.Language);
@@ -219,14 +263,19 @@ internal sealed class MainForm : Form
 
         var footer = BindText(new Label
         {
-            Location = new Point(22, 800),
-            Size = new Size(720, 28),
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(2, 6, 2, 0),
             ForeColor = Color.DimGray,
-            Anchor = AnchorStyles.Left | AnchorStyles.Bottom
+            AutoEllipsis = true
         }, "Հաշվետվության և էլ․ փոստի ժամերը փոխեք 3-րդ էջի կարգավորումներում։",
            "Change report and email schedules in Settings (tab 3).");
-        Controls.AddRange([logo, heading, _status, tabs, footer]);
+        rootLayout.Controls.Add(headerLayout, 0, 0);
+        rootLayout.Controls.Add(tabs, 0, 1);
+        rootLayout.Controls.Add(footer, 0, 2);
+        Controls.Add(rootLayout);
         ApplyVisualTheme(this);
+        ResumeLayout(performLayout: true);
         _selfDeleteButton.ForeColor = Color.Firebrick;
         _selfDeleteButton.BackColor = Color.FromArgb(255, 245, 245);
         _selfDeleteButton.FlatAppearance.BorderColor = Color.FromArgb(220, 130, 130);
@@ -336,62 +385,142 @@ internal sealed class MainForm : Form
 
     private TabPage BuildDailyReportPage()
     {
-        var page = BindText(new TabPage { BackColor = Color.FromArgb(246, 248, 251), Padding = new Padding(8) },
+        var page = BindText(new TabPage { BackColor = Color.FromArgb(246, 248, 251), Padding = new Padding(12) },
             "1. Օրական հաշվետվություն", "1. Daily report");
-        page.Controls.Add(BindText(new Label { Location = new Point(20, 18), Size = new Size(920, 34), Font = new Font("Segoe UI", 13, FontStyle.Bold), ForeColor = Color.FromArgb(35, 84, 135) },
-            "Օրվա տպումների և սկանների հաշվետվություն", "Daily print and scan report"));
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 65), Size = new Size(55, 25) }, "Օր", "Date"));
-        _dailyDate.SetBounds(78, 59, 170, 34);
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            BackColor = Color.Transparent
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+
+        var title = BindText(new Label
+        {
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 2, 0, 10),
+            Font = new Font("Segoe UI", 13, FontStyle.Bold),
+            ForeColor = Color.FromArgb(35, 84, 135)
+        }, "Օրվա տպումների և սկանների հաշվետվություն", "Daily print and scan report");
+
+        var toolbar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            Margin = new Padding(0, 0, 0, 8),
+            BackColor = Color.Transparent
+        };
+        var dateLabel = BindText(new Label
+        {
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 7, 6, 4)
+        }, "Օր", "Date");
+        _dailyDate.Width = 175;
+        _dailyDate.Margin = new Padding(0, 2, 12, 4);
         _dailyDate.Value = DateTime.Today;
         _dailyDate.ValueChanged += (_, _) => RefreshDailyReport();
-        page.Controls.Add(_dailyDate);
-        page.Controls.Add(CreateUsageLegend(new Point(410, 64), 400));
         BindText(_refreshDailyButton, "Թարմացնել", "Refresh");
-        _refreshDailyButton.SetBounds(262, 59, 140, 34);
+        StyleActionButton(_refreshDailyButton, minWidth: 120);
+        _refreshDailyButton.Margin = new Padding(0, 2, 14, 4);
         _refreshDailyButton.Click += async (_, _) => await RefreshNowFromUiAsync();
-        page.Controls.Add(_refreshDailyButton);
-        _dailyTotals.SetBounds(22, 104, 960, 30);
+        toolbar.Controls.AddRange([dateLabel, _dailyDate, _refreshDailyButton, CreateUsageLegend()]);
+
+        _dailyTotals.AutoSize = true;
+        _dailyTotals.Dock = DockStyle.Fill;
+        _dailyTotals.Margin = new Padding(0, 2, 0, 8);
         _dailyTotals.Font = new Font("Segoe UI", 10, FontStyle.Bold);
-        page.Controls.Add(_dailyTotals);
+
         ConfigureGrid(_dailyGrid);
-        _dailyGrid.SetBounds(20, 145, 1080, 490);
-        page.Resize += (_, _) => _dailyGrid.SetBounds(20, 145, Math.Max(200, page.ClientSize.Width - 40), Math.Max(200, page.ClientSize.Height - 165));
+        _dailyGrid.Dock = DockStyle.Fill;
+        _dailyGrid.Margin = Padding.Empty;
         foreach (var (name, hy, en) in new[] { ("printer", "Տպիչ", "Printer"), ("user", "Աշխատակից / օգտվող", "Employee / User"), ("printed", "Տպած էջեր", "Printed pages"), ("scanned", "Սկանավորված էջեր", "Scanned pages"), ("total", "Ընդամենը էջեր", "Total pages") })
         {
             _dailyGrid.Columns.Add(name, "");
             BindColumn(_dailyGrid.Columns[^1], hy, en);
         }
-        page.Controls.Add(_dailyGrid);
+
+        layout.Controls.Add(title, 0, 0);
+        layout.Controls.Add(toolbar, 0, 1);
+        layout.Controls.Add(_dailyTotals, 0, 2);
+        layout.Controls.Add(_dailyGrid, 0, 3);
+        page.Controls.Add(layout);
         return page;
     }
 
     private TabPage BuildReportPage()
     {
-        var page = BindText(new TabPage { BackColor = Color.FromArgb(246, 248, 251), Padding = new Padding(8) },
+        var page = BindText(new TabPage { BackColor = Color.FromArgb(246, 248, 251), Padding = new Padding(12) },
             "2. Ամսական հաշվետվություն", "2. Monthly report");
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 5,
+            BackColor = Color.Transparent
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
         var title = BindText(new Label
         {
-            Location = new Point(20, 18), Size = new Size(920, 34),
-            Font = new Font("Segoe UI", 13, FontStyle.Bold), ForeColor = Color.FromArgb(35, 84, 135)
+            AutoSize = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 2, 0, 10),
+            Font = new Font("Segoe UI", 13, FontStyle.Bold),
+            ForeColor = Color.FromArgb(35, 84, 135)
         }, "Տպումների և սկանավորումների ամփոփում ըստ տարվա և ամսվա", "Print and scan summary by year and month");
-        var yearLabel = BindText(new Label { Location = new Point(22, 65), Size = new Size(55, 25) }, "Տարի", "Year");
+
+        var filterBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            Margin = new Padding(0, 0, 0, 8),
+            BackColor = Color.Transparent
+        };
+        var yearLabel = BindText(new Label { AutoSize = true, Margin = new Padding(0, 7, 6, 4) }, "Տարի", "Year");
         _reportYear.DropDownStyle = ComboBoxStyle.DropDownList;
-        _reportYear.SetBounds(78, 61, 130, 30);
+        _reportYear.Width = 115;
+        _reportYear.Margin = new Padding(0, 3, 14, 4);
         _reportYear.SelectedIndexChanged += (_, _) => RefreshMonthlyReport();
-        var monthLabel = BindText(new Label { Location = new Point(230, 65), Size = new Size(60, 25) }, "Ամիս", "Month");
+        var monthLabel = BindText(new Label { AutoSize = true, Margin = new Padding(0, 7, 6, 4) }, "Ամիս", "Month");
         _reportMonth.DropDownStyle = ComboBoxStyle.DropDownList;
-        _reportMonth.SetBounds(294, 61, 180, 30);
+        _reportMonth.Width = 190;
+        _reportMonth.Margin = new Padding(0, 3, 14, 4);
         _reportMonth.SelectedIndexChanged += (_, _) => RefreshMonthlyReport();
-        page.Controls.Add(CreateUsageLegend(new Point(640, 64), 400));
         BindText(_refreshMonthlyButton, "Թարմացնել", "Refresh");
-        _refreshMonthlyButton.SetBounds(488, 59, 140, 34);
+        StyleActionButton(_refreshMonthlyButton, minWidth: 120);
+        _refreshMonthlyButton.Margin = new Padding(0, 2, 14, 4);
         _refreshMonthlyButton.Click += async (_, _) => await RefreshNowFromUiAsync();
-        _monthlyTotals.SetBounds(22, 104, 960, 30);
+        filterBar.Controls.AddRange([yearLabel, _reportYear, monthLabel, _reportMonth, _refreshMonthlyButton, CreateUsageLegend()]);
+
+        _monthlyTotals.AutoSize = true;
+        _monthlyTotals.Dock = DockStyle.Fill;
+        _monthlyTotals.Margin = new Padding(0, 2, 0, 8);
         _monthlyTotals.Font = new Font("Segoe UI", 10, FontStyle.Bold);
         _monthlyTotals.ForeColor = Color.FromArgb(65, 76, 91);
 
         ConfigureGrid(_reportGrid);
-        _reportGrid.SetBounds(20, 145, 1080, 365);
+        _reportGrid.Dock = DockStyle.Fill;
+        _reportGrid.Margin = Padding.Empty;
         _reportGrid.Columns.Add("printer", "");
         _reportGrid.Columns.Add("user", "");
         _reportGrid.Columns.Add("activity", "");
@@ -408,84 +537,83 @@ internal sealed class MainForm : Form
         BindColumn(_reportGrid.Columns[6], "Ընդամենը էջեր", "Total pages");
         _reportGrid.Columns[0].FillWeight = 125;
         _reportGrid.Columns[1].FillWeight = 150;
-        _reportGrid.ColumnHeadersHeight = 42;
-        _reportGrid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(35, 84, 135);
-        _reportGrid.ColumnHeadersDefaultCellStyle.ForeColor = Color.White;
         _reportGrid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 10, FontStyle.Bold);
-        _reportGrid.EnableHeadersVisualStyles = false;
         _reportGrid.DefaultCellStyle.Font = new Font("Segoe UI", 10);
-        _reportGrid.DefaultCellStyle.Padding = new Padding(5, 3, 5, 3);
-        _reportGrid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(239, 244, 249);
-        _reportGrid.RowTemplate.Height = 34;
-        _reportGrid.BorderStyle = BorderStyle.None;
-        _reportGrid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
-        _reportGrid.GridColor = Color.FromArgb(224, 230, 237);
-        _reportGrid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
 
-        page.Controls.AddRange([title, yearLabel, _reportYear, monthLabel, _reportMonth, _refreshMonthlyButton, _monthlyTotals, _reportGrid]);
-        var reportActions = new Panel
+        var actionsLayout = new TableLayoutPanel
         {
-            Height = 132,
-            BackColor = Color.FromArgb(246, 248, 251),
-            Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(0, 10, 0, 0),
+            BackColor = Color.Transparent
         };
+        actionsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        actionsLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        actionsLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
         var monthActions = new FlowLayoutPanel
         {
-            Dock = DockStyle.Top,
-            Height = 44,
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            BackColor = Color.Transparent,
-            Padding = new Padding(12, 4, 0, 0),
-            Margin = Padding.Empty
+            WrapContents = true,
+            Margin = new Padding(0, 0, 0, 6),
+            BackColor = Color.Transparent
         };
         BindText(_sendMonthlyEmailButton, "Ուղարկել ընտրված ամիսը email-ով", "Email selected month");
-        _sendMonthlyEmailButton.Size = new Size(230, 34);
-        _sendMonthlyEmailButton.Margin = new Padding(0, 0, 10, 0);
+        StyleActionButton(_sendMonthlyEmailButton, minWidth: 200);
+        _sendMonthlyEmailButton.Margin = new Padding(0, 0, 10, 4);
         _sendMonthlyEmailButton.Click += async (_, _) => await SendSelectedMonthEmailAsync();
         BindText(_exportMonthlyButton, "Արտահանել ընտրված ամիսը CSV", "Export selected month CSV");
-        _exportMonthlyButton.Size = new Size(230, 34);
-        _exportMonthlyButton.Margin = new Padding(0, 0, 10, 0);
+        StyleActionButton(_exportMonthlyButton, minWidth: 200);
+        _exportMonthlyButton.Margin = new Padding(0, 0, 10, 4);
         _exportMonthlyButton.Click += (_, _) => ExportSelectedMonth();
         monthActions.Controls.AddRange([_sendMonthlyEmailButton, _exportMonthlyButton]);
 
         var rangeActions = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = true,
-            BackColor = Color.Transparent,
-            Padding = new Padding(12, 10, 8, 4),
-            Margin = Padding.Empty
+            Margin = Padding.Empty,
+            BackColor = Color.Transparent
         };
-        rangeActions.Controls.Add(BindText(new Label { TextAlign = ContentAlignment.MiddleLeft, Size = new Size(44, 26), Margin = new Padding(0, 4, 4, 0) }, "Սկսած", "From"));
-        _dateFrom.Size = new Size(145, 30);
+        rangeActions.Controls.Add(BindText(new Label { AutoSize = true, Margin = new Padding(0, 7, 6, 4) }, "Սկսած", "From"));
+        _dateFrom.Width = 150;
         _dateFrom.Format = DateTimePickerFormat.Short;
         _dateFrom.Value = DateTime.Today;
-        _dateFrom.Margin = new Padding(0, 2, 12, 0);
+        _dateFrom.Margin = new Padding(0, 3, 14, 4);
         rangeActions.Controls.Add(_dateFrom);
-        rangeActions.Controls.Add(BindText(new Label { TextAlign = ContentAlignment.MiddleLeft, Size = new Size(38, 26), Margin = new Padding(0, 4, 4, 0) }, "Մինչև", "To"));
-        _dateTo.Size = new Size(145, 30);
+        rangeActions.Controls.Add(BindText(new Label { AutoSize = true, Margin = new Padding(0, 7, 6, 4) }, "Մինչև", "To"));
+        _dateTo.Width = 150;
         _dateTo.Format = DateTimePickerFormat.Short;
         _dateTo.Value = DateTime.Today;
-        _dateTo.Margin = new Padding(0, 2, 12, 0);
+        _dateTo.Margin = new Padding(0, 3, 14, 4);
         rangeActions.Controls.Add(_dateTo);
-        var export = BindText(new Button { Size = new Size(175, 34), Margin = new Padding(0, 0, 10, 0) }, "Արտահանել CSV", "Export date range CSV");
+        var export = BindText(new Button { Margin = new Padding(0, 0, 10, 4) }, "Արտահանել CSV", "Export date range CSV");
+        StyleActionButton(export, minWidth: 160);
         export.Click += (_, _) => ExportReport();
         rangeActions.Controls.Add(export);
-        var openFolder = BindText(new Button { Size = new Size(220, 34), Margin = new Padding(0, 0, 8, 0) }, "Բացել հաշվետվությունների պանակը", "Open reports folder");
+        var openFolder = BindText(new Button { Margin = new Padding(0, 0, 8, 4) }, "Բացել հաշվետվությունների պանակը", "Open reports folder");
+        StyleActionButton(openFolder, minWidth: 200);
         openFolder.Click += (_, _) => OpenMonthlyFolder();
         rangeActions.Controls.Add(openFolder);
-        reportActions.Controls.Add(rangeActions);
-        reportActions.Controls.Add(monthActions);
-        page.Controls.Add(reportActions);
-        void LayoutReportPage()
-        {
-            reportActions.SetBounds(0, page.ClientSize.Height - reportActions.Height, page.ClientSize.Width, reportActions.Height);
-            _reportGrid.SetBounds(20, 145, Math.Max(200, page.ClientSize.Width - 40), Math.Max(120, reportActions.Top - 155));
-        }
-        page.Resize += (_, _) => LayoutReportPage();
-        LayoutReportPage();
+
+        actionsLayout.Controls.Add(monthActions, 0, 0);
+        actionsLayout.Controls.Add(rangeActions, 0, 1);
+
+        layout.Controls.Add(title, 0, 0);
+        layout.Controls.Add(filterBar, 0, 1);
+        layout.Controls.Add(_monthlyTotals, 0, 2);
+        layout.Controls.Add(_reportGrid, 0, 3);
+        layout.Controls.Add(actionsLayout, 0, 4);
+        page.Controls.Add(layout);
         return page;
     }
 
@@ -493,50 +621,105 @@ internal sealed class MainForm : Form
 
     private TabPage BuildSettingsPage(string savedLanguage)
     {
-        var page = BindText(new TabPage { BackColor = Color.FromArgb(246, 248, 251), Padding = new Padding(8), AutoScroll = true },
-            "3. Կարգավորումներ", "3. Settings");
-        page.Controls.Add(new Label { Text = "Լեզու / Language", Location = new Point(810, 14), Size = new Size(125, 24) });
+        var page = BindText(new TabPage
+        {
+            BackColor = Color.FromArgb(246, 248, 251),
+            Padding = new Padding(12),
+            AutoScroll = true
+        }, "3. Կարգավորումներ", "3. Settings");
+
+        var stack = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            Padding = new Padding(2, 2, 10, 16),
+            BackColor = Color.Transparent
+        };
+        stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+
+        // 1. Application & Language card
+        var (appCard, appBody) = CreateSettingsCard(null, null);
+        var appHeader = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            Margin = new Padding(0, 0, 0, 8),
+            BackColor = Color.Transparent
+        };
+        appHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        appHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        appHeader.Controls.Add(BindText(new Label
+        {
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(35, 84, 135)
+        }, "Ծրագրի աշխատանք", "Application"), 0, 0);
+        var langBar = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Anchor = AnchorStyles.Right,
+            Margin = Padding.Empty,
+            BackColor = Color.Transparent
+        };
+        langBar.Controls.Add(new Label { Text = "Լեզու / Language", AutoSize = true, Margin = new Padding(0, 6, 8, 0) });
         _language.DropDownStyle = ComboBoxStyle.DropDownList;
         _language.Items.AddRange(["Հայերեն", "English"]);
         _language.SelectedIndex = string.Equals(savedLanguage, "English", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-        _language.SetBounds(940, 10, 115, 28);
+        _language.Width = 125;
+        _language.Margin = Padding.Empty;
         _language.SelectedIndexChanged += (_, _) => ApplyLanguage(persist: true);
-        page.Controls.Add(_language);
-        page.Controls.Add(BindText(new Label
-        {
-            Location = new Point(20, 14), Size = new Size(250, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold)
-        }, "Ծրագրի աշխատանք", "Application"));
+        langBar.Controls.Add(_language);
+        appHeader.Controls.Add(langBar, 1, 0);
+        appBody.Controls.Add(appHeader);
 
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 43), Size = new Size(235, 22) },
-            "Ստուգման պարբերականությունը (րոպե)", "Check interval (minutes)"));
-        _pollMinutes.SetBounds(22, 67, 100, 30);
+        var appControls = CreateWrapFlow();
+        _pollMinutes.Width = 96;
         _pollMinutes.Minimum = 1;
         _pollMinutes.Maximum = 60;
         _pollMinutes.Value = Math.Clamp(_savedPollMinutes, 1, 60);
-        page.Controls.Add(_pollMinutes);
-        page.Controls.Add(BindText(new Label { Location = new Point(268, 43), Size = new Size(150, 22) }, "Հաշվետվության ժամը", "Report time"));
-        _reportTimePicker.SetBounds(268, 67, 105, 30);
+        appControls.Controls.Add(CreateFieldStack(BindText(new Label(), "Ստուգման պարբերականությունը (րոպե)", "Check interval (minutes)"), _pollMinutes, 240));
+
+        _reportTimePicker.Width = 110;
         _reportTimePicker.Format = DateTimePickerFormat.Custom;
         _reportTimePicker.CustomFormat = "HH:mm";
         _reportTimePicker.ShowUpDown = true;
-        page.Controls.Add(_reportTimePicker);
-        var addReportTime = BindText(new Button { Location = new Point(385, 66), Size = new Size(135, 32) }, "Ավելացնել ժամ", "Add time");
+        var addReportTime = BindText(new Button { Margin = new Padding(6, 0, 0, 0) }, "Ավելացնել ժամ", "Add time");
+        StyleActionButton(addReportTime, minWidth: 110);
         addReportTime.Click += (_, _) => AddReportTime();
-        page.Controls.Add(addReportTime);
-        _reportTimesList.SetBounds(534, 43, 145, 72);
-        page.Controls.Add(_reportTimesList);
-        var removeReportTime = BindText(new Button { Location = new Point(690, 66), Size = new Size(110, 32) }, "Հեռացնել", "Remove");
-        removeReportTime.Click += (_, _) => RemoveReportTime();
-        page.Controls.Add(removeReportTime);
-        RefreshReportTimesList();
-        BindText(_saveSettings, "Պահպանել կարգավորումները", "Save settings");
-        _saveSettings.SetBounds(22, 112, 235, 32);
-        _saveSettings.Click += async (_, _) => await SaveSettingsAsync();
-        page.Controls.Add(_saveSettings);
+        var timeRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty, BackColor = Color.Transparent };
+        timeRow.Controls.Add(_reportTimePicker);
+        timeRow.Controls.Add(addReportTime);
+        appControls.Controls.Add(CreateFieldStack(BindText(new Label(), "Հաշվետվության ժամը", "Report time"), timeRow, 245));
 
+        _reportTimesList.Width = 140;
+        _reportTimesList.Height = 76;
+        _reportTimesList.Margin = new Padding(0, 0, 8, 4);
+        var removeReportTime = BindText(new Button { Margin = new Padding(0, 2, 0, 0) }, "Հեռացնել", "Remove");
+        StyleActionButton(removeReportTime, minWidth: 96);
+        removeReportTime.Click += (_, _) => RemoveReportTime();
+        var listRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty, BackColor = Color.Transparent };
+        listRow.Controls.Add(_reportTimesList);
+        listRow.Controls.Add(removeReportTime);
+        appControls.Controls.Add(listRow);
+        RefreshReportTimesList();
+        appBody.Controls.Add(appControls);
+
+        var appButtons = CreateWrapFlow();
+        BindText(_saveSettings, "Պահպանել կարգավորումները", "Save settings");
+        StyleActionButton(_saveSettings, minWidth: 190);
+        _saveSettings.Margin = new Padding(0, 4, 16, 0);
+        _saveSettings.Click += async (_, _) => await SaveSettingsAsync();
         BindText(_startup, "Գործարկել Windows-ի մուտքից հետո", "Start with Windows");
         _startup.AutoSize = true;
-        _startup.Location = new Point(270, 119);
+        _startup.Margin = new Padding(0, 10, 0, 0);
         _startup.Checked = IsStartupEnabled();
         _startup.CheckedChanged += (_, _) =>
         {
@@ -545,60 +728,69 @@ internal sealed class MainForm : Form
                     "Ավտոմատ մեկնարկը սահմանափակված է Windows-ի կամ կազմակերպության քաղաքականությամբ։ Ծրագիրն այժմ շարունակում է աշխատել։",
                     "Automatic startup is restricted by Windows or organization policy. The app will continue running now.");
         };
-        page.Controls.Add(_startup);
+        appButtons.Controls.AddRange([_saveSettings, _startup]);
+        appBody.Controls.Add(appButtons);
+        stack.Controls.Add(appCard);
 
-        page.Controls.Add(BindText(new Label
+        // 2. Printers card
+        var (printersCard, printersBody) = CreateSettingsCard("Տպիչներ", "Printers");
+        printersBody.Controls.Add(BindText(new Label
         {
-            Location = new Point(20, 151), Size = new Size(250, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold)
-        }, "Տպիչներ", "Printers"));
-        page.Controls.Add(BindText(new Label
-        {
-            Location = new Point(20, 176), Size = new Size(900, 26), Font = new Font("Segoe UI", 9)
+            AutoSize = true,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0, 0, 0, 8),
+            ForeColor = Color.DimGray
         }, "Ավելացրեք կամ խմբագրեք տպիչը։ Տպիչի անվան մասը վերցրեք Windows-ում տեղադրված տպիչի անունից։",
            "Add or edit a printer. Enter part of the printer name as installed in Windows."));
 
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 205), Size = new Size(180, 22) }, "Ցուցադրվող անուն", "Display name"));
-        _printerName.SetBounds(22, 228, 235, 30);
+        var printerFields = CreateWrapFlow();
         BindPlaceholder(_printerName, "օր.՝ Epson AM-C5000", "e.g. Epson AM-C5000");
-        page.Controls.Add(BindText(new Label { Location = new Point(275, 205), Size = new Size(210, 22) }, "IP հասցե", "IP address"));
-        _printerAddress.SetBounds(275, 228, 260, 30);
         BindPlaceholder(_printerAddress, "օր.՝ 192.168.1.85", "e.g. 192.168.1.85");
-        page.Controls.Add(BindText(new Label { Location = new Point(553, 205), Size = new Size(300, 22) },
-            "Տպիչի անվան մասը Windows-ում", "Windows printer queue match"));
-        _queueMatch.SetBounds(553, 228, 300, 30);
         BindPlaceholder(_queueMatch, "օր.՝ AM-C5000", "e.g. AM-C5000");
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 264), Size = new Size(235, 22) },
-            "Web Config մուտքանուն (ոչ պարտադիր)", "Web Config username (optional)"));
-        _printerWebUser.SetBounds(22, 287, 235, 30);
         BindPlaceholder(_printerWebUser, "սովորաբար դատարկ", "usually blank");
-        page.Controls.Add(BindText(new Label { Location = new Point(275, 264), Size = new Size(260, 22) },
-            "Web Config ադմինի գաղտնաբառ", "Web Config admin password"));
-        _printerWebPassword.SetBounds(275, 287, 260, 30);
         _printerWebPassword.UseSystemPasswordChar = true;
         BindPlaceholder(_printerWebPassword, "անունները ավտոմատ կարդալու համար", "to auto-read all user names");
-        page.Controls.Add(BindText(new Label
+        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ցուցադրվող անուն", "Display name"), _printerName, 225));
+        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "IP հասցե", "IP address"), _printerAddress, 240));
+        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Տպիչի անվան մասը Windows-ում", "Windows printer queue match"), _queueMatch, 260));
+        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Web Config մուտքանուն (ոչ պարտադիր)", "Web Config username (optional)"), _printerWebUser, 240));
+        printerFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Web Config ադմինի գաղտնաբառ", "Web Config admin password"), _printerWebPassword, 260));
+        printersBody.Controls.Add(printerFields);
+
+        printersBody.Controls.Add(BindText(new Label
         {
-            Location = new Point(553, 287), Size = new Size(460, 32), ForeColor = Color.DimGray
+            AutoSize = true,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0, 0, 0, 8),
+            ForeColor = Color.DimGray
         }, "Գաղտնաբառով ծրագիրն ավտոմատ կկարդա անցած և ներկա օրերի օգտվողների անունները։",
            "With admin password, the app auto-reads user names for past and current days."));
+
+        var printerButtons = CreateWrapFlow();
         _languageBindings.Add(UpdateSavePrinterButtonText);
-        _savePrinter.SetBounds(22, 326, 220, 34);
+        StyleActionButton(_savePrinter, minWidth: 165);
+        _savePrinter.Margin = new Padding(0, 0, 10, 6);
         _savePrinter.Click += async (_, _) => await SavePrinterAsync();
         BindText(_editPrinter, "Խմբագրել ընտրվածը", "Edit selected");
-        _editPrinter.SetBounds(254, 326, 185, 34);
+        StyleActionButton(_editPrinter, minWidth: 150);
+        _editPrinter.Margin = new Padding(0, 0, 10, 6);
         _editPrinter.Click += (_, _) => BeginEditPrinter();
         BindText(_syncJobHistoryButton, "Կարդալ անունները հիմա (Web Config)", "Read user names now (Web Config)");
-        _syncJobHistoryButton.SetBounds(451, 326, 275, 34);
+        StyleActionButton(_syncJobHistoryButton, minWidth: 230);
+        _syncJobHistoryButton.Margin = new Padding(0, 0, 10, 6);
         _syncJobHistoryButton.Click += async (_, _) => await SyncSelectedPrinterJobHistoryAsync(null);
         BindText(_cancelEdit, "Չեղարկել", "Cancel");
-        _cancelEdit.SetBounds(738, 326, 130, 34);
+        StyleActionButton(_cancelEdit, minWidth: 110);
+        _cancelEdit.Margin = new Padding(0, 0, 10, 6);
         _cancelEdit.Visible = false;
         _cancelEdit.Click += (_, _) => CancelPrinterEdit();
-        page.Controls.AddRange([_printerWebUser, _printerWebPassword, _savePrinter, _editPrinter, _syncJobHistoryButton, _cancelEdit]);
+        printerButtons.Controls.AddRange([_savePrinter, _editPrinter, _syncJobHistoryButton, _cancelEdit]);
+        printersBody.Controls.Add(printerButtons);
 
         ConfigureGrid(_printerGrid);
-        _printerGrid.SetBounds(22, 370, 1070, 110);
-        page.Resize += (_, _) => _printerGrid.Width = Math.Max(600, page.ClientSize.Width - 44);
+        _printerGrid.Dock = DockStyle.Top;
+        _printerGrid.Height = 145;
+        _printerGrid.Margin = new Padding(0, 6, 0, 0);
         _printerGrid.Columns.Add("id", "ID");
         _printerGrid.Columns[0].Visible = false;
         _printerGrid.Columns.Add("name", "");
@@ -617,143 +809,277 @@ internal sealed class MainForm : Form
             _editPrinter.Enabled = hasSelection;
             _syncJobHistoryButton.Enabled = hasSelection;
         };
-        page.Controls.Add(_printerGrid);
+        printersBody.Controls.Add(_printerGrid);
+        stack.Controls.Add(printersCard);
 
-        page.Controls.Add(BindText(new Label
-        {
-            Location = new Point(20, 496), Size = new Size(400, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold)
-        }, "Օրական հաշվետվություն էլ․ փոստով", "Daily email report"));
+        // 3. Daily & monthly email card
+        var (emailCard, emailBody) = CreateSettingsCard("Օրական հաշվետվություն էլ․ փոստով", "Daily email report");
         BindText(_emailEnabled, "Ուղարկել ամեն օր և ամսվա ավարտին", "Send daily and after month-end");
         _emailEnabled.AutoSize = true;
-        _emailEnabled.Location = new Point(22, 524);
-        page.Controls.Add(_emailEnabled);
+        _emailEnabled.Margin = new Padding(0, 0, 0, 8);
+        emailBody.Controls.Add(_emailEnabled);
 
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 553), Size = new Size(210, 22) }, "SMTP սերվեր", "SMTP server"));
-        _smtpHost.SetBounds(22, 576, 230, 30);
+        var emailFields = CreateWrapFlow();
         _smtpHost.PlaceholderText = "smtp.gmail.com";
-        page.Controls.Add(_smtpHost);
-        page.Controls.Add(BindText(new Label { Location = new Point(270, 553), Size = new Size(90, 22) }, "Պորտ", "Port"));
-        _smtpPort.SetBounds(270, 576, 90, 30);
         _smtpPort.Minimum = 1;
         _smtpPort.Maximum = 65535;
         _smtpPort.Value = 587;
-        page.Controls.Add(_smtpPort);
-        page.Controls.Add(BindText(new Label { Location = new Point(380, 553), Size = new Size(230, 22) }, "Էլ․ փոստ / մուտքանուն", "Email / SMTP login"));
-        _smtpUser.SetBounds(380, 576, 230, 30);
         _smtpUser.PlaceholderText = "name@example.com";
-        page.Controls.Add(_smtpUser);
-        page.Controls.Add(BindText(new Label { Location = new Point(630, 553), Size = new Size(260, 22) },
-            "Գաղտնաբառ / App Password", "Password / App Password"));
-        _smtpPassword.SetBounds(630, 576, 260, 30);
         _smtpPassword.UseSystemPasswordChar = true;
-        page.Controls.Add(_smtpPassword);
-
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 615), Size = new Size(250, 22) }, "Ստացողի էլ․ փոստ", "Recipient email"));
-        _emailRecipient.SetBounds(22, 638, 300, 30);
         _emailRecipient.PlaceholderText = "report-recipient@example.com";
-        page.Controls.Add(_emailRecipient);
-        page.Controls.Add(BindText(new Label { Location = new Point(345, 615), Size = new Size(160, 22) }, "Ուղարկման ժամ", "Send time"));
-        _emailSendTime.SetBounds(345, 638, 110, 30);
         _emailSendTime.Format = DateTimePickerFormat.Custom;
         _emailSendTime.CustomFormat = "HH:mm";
         _emailSendTime.ShowUpDown = true;
-        page.Controls.Add(_emailSendTime);
-        page.Controls.Add(BindText(new Label
+        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "SMTP սերվեր", "SMTP server"), _smtpHost, 220));
+        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Պորտ", "Port"), _smtpPort, 92));
+        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Էլ․ փոստ / մուտքանուն", "Email / SMTP login"), _smtpUser, 230));
+        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Գաղտնաբառ / App Password", "Password / App Password"), _smtpPassword, 250));
+        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ստացողի էլ․ փոստ", "Recipient email"), _emailRecipient, 260));
+        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ուղարկման ժամ", "Send time"), _emailSendTime, 120));
+        emailBody.Controls.Add(emailFields);
+
+        emailBody.Controls.Add(BindText(new Label
         {
-            Location = new Point(475, 640), Size = new Size(480, 26), ForeColor = Color.DimGray
+            AutoSize = true,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0, 0, 0, 8),
+            ForeColor = Color.DimGray
         }, "Գաղտնաբառը պահվում է կոդավորված՝ տվյալ Windows հաշվի համար։",
            "Password is stored encrypted for the current Windows user."));
-        var testEmail = BindText(new Button { Location = new Point(22, 673), Size = new Size(230, 36) }, "Ուղարկել փորձնական նամակ", "Send test email");
+
+        var emailButtons = CreateWrapFlow();
+        var testEmail = BindText(new Button { Margin = new Padding(0, 0, 10, 4) }, "Ուղարկել փորձնական նամակ", "Send test email");
+        StyleActionButton(testEmail, minWidth: 190);
         testEmail.Click += async (_, _) => await SendTestEmailAsync();
-        page.Controls.Add(testEmail);
-        var checkEmailLogin = BindText(new Button { Location = new Point(266, 673), Size = new Size(215, 36) }, "Ստուգել email մուտքը", "Check email login");
+        var checkEmailLogin = BindText(new Button { Margin = new Padding(0, 0, 12, 4) }, "Ստուգել email մուտքը", "Check email login");
+        StyleActionButton(checkEmailLogin, minWidth: 170);
         checkEmailLogin.Click += async (_, _) => await VerifyEmailLoginAsync(showResult: true);
-        page.Controls.Add(checkEmailLogin);
-        _emailLoginStatus.SetBounds(495, 678, 440, 26);
+        _emailLoginStatus.AutoSize = true;
+        _emailLoginStatus.Margin = new Padding(0, 8, 0, 4);
         _emailLoginStatus.ForeColor = Color.DarkGoldenrod;
-        _emailLoginStatus.AutoEllipsis = true;
         _languageBindings.Add(UpdateEmailLoginStatusLabel);
-        page.Controls.Add(_emailLoginStatus);
+        emailButtons.Controls.AddRange([testEmail, checkEmailLogin, _emailLoginStatus]);
+        emailBody.Controls.Add(emailButtons);
         foreach (var field in new[] { _smtpHost, _smtpUser, _smtpPassword })
             field.TextChanged += (_, _) => ResetEmailLoginVerification();
         _smtpPort.ValueChanged += (_, _) => ResetEmailLoginVerification();
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 722), Size = new Size(560, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold) },
-            "Ինքնաշխատ թարմացում (GitHub)՝ մեկնարկին և 3 ժամը մեկ", "Automatic update check (GitHub): at startup and every 3 hours"));
-        _updateUrl.SetBounds(22, 748, 640, 30);
-        _updateUrl.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        stack.Controls.Add(emailCard);
+
+        // 4. GitHub auto-update card
+        var (updateCard, updateBody) = CreateSettingsCard(
+            "Ինքնաշխատ թարմացում (GitHub)՝ մեկնարկին և 3 ժամը մեկ",
+            "Automatic update check (GitHub): at startup and every 3 hours");
+        var updateGrid = CreateTwoColumnActionTable();
+        _updateUrl.Dock = DockStyle.Fill;
+        _updateUrl.Margin = new Padding(0, 2, 10, 6);
         _updateUrl.PlaceholderText = DefaultUpdateUrl;
-        page.Controls.Add(_updateUrl);
         BindText(_checkUpdateButton, "Ստուգել թարմացումը հիմա", "Check for updates now");
-        _checkUpdateButton.SetBounds(678, 746, 200, 34);
+        StyleActionButton(_checkUpdateButton, minWidth: 190);
+        _checkUpdateButton.Margin = new Padding(0, 0, 0, 6);
         _checkUpdateButton.Click += async (_, _) => await CheckForUpdatesNowAsync();
-        page.Controls.Add(_checkUpdateButton);
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 786), Size = new Size(640, 22) },
+        updateGrid.Controls.Add(_updateUrl, 0, 0);
+        updateGrid.Controls.Add(_checkUpdateButton, 1, 0);
+        var tokenLabel = BindText(new Label { AutoSize = true, Margin = new Padding(0, 2, 0, 3) },
             "GitHub Token (ըստ ցանկության՝ միայն private ռեպոյի համար)",
-            "GitHub Token (optional, for private repositories only)"));
-        _updateToken.SetBounds(22, 809, 640, 30);
-        _updateToken.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            "GitHub Token (optional, for private repositories only)");
+        updateGrid.Controls.Add(tokenLabel, 0, 1);
+        updateGrid.SetColumnSpan(tokenLabel, 2);
+        _updateToken.Dock = DockStyle.Fill;
+        _updateToken.Margin = new Padding(0, 0, 10, 6);
         _updateToken.UseSystemPasswordChar = true;
         _updateToken.PlaceholderText = "github_pat_... (Contents: Read)";
-        page.Controls.Add(_updateToken);
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 845), Size = new Size(860, 38), ForeColor = Color.DimGray },
-            "Թարմացումները ներբեռնվում են GitHub Release-ից (version.json և EpsonAM5000Monitor.exe)։ Token-ը պահվում է կոդավորված։ Տվյալները մնում են C:\\Mota-Printer պանակում։",
-            "Updates are downloaded from GitHub Releases (version.json and EpsonAM5000Monitor.exe). Token is stored encrypted. App data remains in C:\\Mota-Printer."));
-
-        page.Controls.Add(BindText(new Label
+        updateGrid.Controls.Add(_updateToken, 0, 2);
+        updateBody.Controls.Add(updateGrid);
+        updateBody.Controls.Add(BindText(new Label
         {
-            Location = new Point(22, 893), Size = new Size(560, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold)
-        }, "Google Sheets առցանց սինխրոնացում (live)", "Google Sheets live sync"));
+            AutoSize = true,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0, 2, 0, 0),
+            ForeColor = Color.DimGray
+        }, "Թարմացումները ներբեռնվում են GitHub Release-ից (version.json և EpsonAM5000Monitor.exe)։ Token-ը պահվում է կոդավորված։ Տվյալները մնում են C:\\Mota-Printer պանակում։",
+           "Updates are downloaded from GitHub Releases (version.json and EpsonAM5000Monitor.exe). Token is stored encrypted. App data remains in C:\\Mota-Printer."));
+        stack.Controls.Add(updateCard);
+
+        // 5. Google Sheets live sync card
+        var (sheetsCard, sheetsBody) = CreateSettingsCard("Google Sheets առցանց սինխրոնացում (live)", "Google Sheets live sync");
         BindText(_sheetsSyncEnabled, "Ավտոմատ ուղարկել թարմացումները Google Sheets (live)", "Automatically sync updates to Google Sheets (live)");
         _sheetsSyncEnabled.AutoSize = true;
-        _sheetsSyncEnabled.Location = new Point(22, 921);
+        _sheetsSyncEnabled.Margin = new Padding(0, 0, 0, 8);
         _sheetsSyncEnabled.CheckedChanged += (_, _) => { _sheetsDirty = true; _nextSheetsSyncUtc = DateTime.MinValue; };
-        page.Controls.Add(_sheetsSyncEnabled);
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 950), Size = new Size(640, 22) },
-            "Google Apps Script Web App հղում", "Google Apps Script Web App URL"));
-        _sheetsWebAppUrl.SetBounds(22, 972, 640, 30);
-        _sheetsWebAppUrl.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        sheetsBody.Controls.Add(_sheetsSyncEnabled);
+
+        var sheetsGrid = CreateTwoColumnActionTable();
+        var sheetsUrlLabel = BindText(new Label { AutoSize = true, Margin = new Padding(0, 0, 0, 3) },
+            "Google Apps Script Web App հղում", "Google Apps Script Web App URL");
+        sheetsGrid.Controls.Add(sheetsUrlLabel, 0, 0);
+        sheetsGrid.SetColumnSpan(sheetsUrlLabel, 2);
+        _sheetsWebAppUrl.Dock = DockStyle.Fill;
+        _sheetsWebAppUrl.Margin = new Padding(0, 2, 10, 6);
         _sheetsWebAppUrl.PlaceholderText = "https://script.google.com/macros/s/.../exec";
-        page.Controls.Add(_sheetsWebAppUrl);
         BindText(_syncSheetsButton, "Սինխրոնացնել հիմա", "Sync now");
-        _syncSheetsButton.SetBounds(678, 970, 200, 34);
+        StyleActionButton(_syncSheetsButton, minWidth: 190);
+        _syncSheetsButton.Margin = new Padding(0, 0, 0, 6);
         _syncSheetsButton.Click += async (_, _) => await SyncGoogleSheetsNowAsync();
-        page.Controls.Add(_syncSheetsButton);
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 1009), Size = new Size(640, 22) },
-            "Sync գաղտնաբառ (SYNC_SECRET)", "Sync secret (SYNC_SECRET)"));
-        _sheetsSecret.SetBounds(22, 1031, 640, 30);
-        _sheetsSecret.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        sheetsGrid.Controls.Add(_sheetsWebAppUrl, 0, 1);
+        sheetsGrid.Controls.Add(_syncSheetsButton, 1, 1);
+
+        var sheetsSecretLabel = BindText(new Label { AutoSize = true, Margin = new Padding(0, 2, 0, 3) },
+            "Sync գաղտնաբառ (SYNC_SECRET)", "Sync secret (SYNC_SECRET)");
+        sheetsGrid.Controls.Add(sheetsSecretLabel, 0, 2);
+        sheetsGrid.SetColumnSpan(sheetsSecretLabel, 2);
+        _sheetsSecret.Dock = DockStyle.Fill;
+        _sheetsSecret.Margin = new Padding(0, 2, 10, 6);
         _sheetsSecret.UseSystemPasswordChar = true;
         BindPlaceholder(_sheetsSecret, "նույն SYNC_SECRET-ը՝ Apps Script-ից", "same SYNC_SECRET set in Apps Script");
-        page.Controls.Add(_sheetsSecret);
         BindText(_copySheetsScriptButton, "Պատճենել Apps Script-ը", "Copy Apps Script");
-        _copySheetsScriptButton.SetBounds(678, 1029, 200, 34);
+        StyleActionButton(_copySheetsScriptButton, minWidth: 190);
+        _copySheetsScriptButton.Margin = new Padding(0, 0, 0, 6);
         _copySheetsScriptButton.Click += (_, _) => CopyGoogleSheetsScript();
-        page.Controls.Add(_copySheetsScriptButton);
+        sheetsGrid.Controls.Add(_sheetsSecret, 0, 3);
+        sheetsGrid.Controls.Add(_copySheetsScriptButton, 1, 3);
+        sheetsBody.Controls.Add(sheetsGrid);
+
         BindText(_sheetsSyncStatus,
             "Ավտոմատ կառուցում է Overview, Daily Report, Monthly Report, Printers և ամսվա էջերը (YYYY-MM)։ Սկզբում Excel ֆայլը պահեք որպես Google Sheets։",
             "Automatically builds Overview, Daily Report, Monthly Report, Printers, and YYYY-MM tabs. Convert Excel files to Google Sheets first.");
-        _sheetsSyncStatus.SetBounds(22, 1067, 860, 40);
+        _sheetsSyncStatus.AutoSize = true;
+        _sheetsSyncStatus.Dock = DockStyle.Top;
+        _sheetsSyncStatus.Margin = new Padding(0, 4, 0, 0);
         _sheetsSyncStatus.ForeColor = Color.DimGray;
-        page.Controls.Add(_sheetsSyncStatus);
+        sheetsBody.Controls.Add(_sheetsSyncStatus);
+        stack.Controls.Add(sheetsCard);
 
-        page.Controls.Add(BindText(new Label
-        {
-            Location = new Point(22, 1118), Size = new Size(460, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold), ForeColor = Color.FromArgb(140, 35, 35)
-        }, "Ծրագրի կառավարում և ինքնաջնջում", "Service control & uninstall"));
+        // 6. Service control & uninstall card
+        var (controlCard, controlBody) = CreateSettingsCard("Ծրագրի կառավարում և ինքնաջնջում", "Service control & uninstall", Color.FromArgb(140, 35, 35));
+        var controlButtons = CreateWrapFlow();
         BindText(_stopExitButton, "Կանգնեցնել և փակել ծրագիրը", "Stop & Exit");
-        _stopExitButton.SetBounds(22, 1148, 250, 38);
+        StyleActionButton(_stopExitButton, minWidth: 210);
+        _stopExitButton.Margin = new Padding(0, 0, 12, 6);
         _stopExitButton.Click += (_, _) => ConfirmStopAndExit();
-        page.Controls.Add(_stopExitButton);
         BindText(_selfDeleteButton, "Կանգնեցնել և ինքնաջնջել ծրագիրը", "Stop & Self-delete");
-        _selfDeleteButton.SetBounds(286, 1148, 290, 38);
+        StyleActionButton(_selfDeleteButton, minWidth: 230);
+        _selfDeleteButton.Margin = new Padding(0, 0, 12, 6);
         _selfDeleteButton.Click += (_, _) => ConfirmStopAndSelfDelete();
-        page.Controls.Add(_selfDeleteButton);
-        page.Controls.Add(BindText(new Label
+        controlButtons.Controls.AddRange([_stopExitButton, _selfDeleteButton]);
+        controlBody.Controls.Add(controlButtons);
+        controlBody.Controls.Add(BindText(new Label
         {
-            Location = new Point(22, 1192), Size = new Size(880, 42), ForeColor = Color.DimGray
+            AutoSize = true,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0, 2, 0, 0),
+            ForeColor = Color.DimGray
         }, "Ծրագիրը կարելի է փակել միայն Կարգավորումներ էջից։ «Ինքնաջնջել» կոճակը կանգնեցնում է սերվիսը, հեռացնում ավտոմատ մեկնարկը, shortcut-ները և ջնջում ծրագրի ֆայլերը։",
            "The application can only be closed from Settings. Self-delete stops the service, removes startup and shortcuts, and deletes the application files."));
+        stack.Controls.Add(controlCard);
+
+        page.Controls.Add(stack);
         return page;
+    }
+
+    private (Panel Card, TableLayoutPanel Body) CreateSettingsCard(string? titleHy, string? titleEn, Color? titleColor = null)
+    {
+        var card = new Panel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Padding = new Padding(14, 12, 14, 12),
+            Margin = new Padding(0, 0, 0, 12)
+        };
+        var body = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            BackColor = Color.White
+        };
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        if (titleHy is not null && titleEn is not null)
+        {
+            body.Controls.Add(BindText(new Label
+            {
+                AutoSize = true,
+                Dock = DockStyle.Top,
+                Margin = new Padding(0, 0, 0, 8),
+                Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                ForeColor = titleColor ?? Color.FromArgb(35, 84, 135)
+            }, titleHy, titleEn));
+        }
+        card.Controls.Add(body);
+        return (card, body);
+    }
+
+    private static FlowLayoutPanel CreateWrapFlow() => new()
+    {
+        Dock = DockStyle.Top,
+        AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink,
+        FlowDirection = FlowDirection.LeftToRight,
+        WrapContents = true,
+        Margin = new Padding(0, 0, 0, 4),
+        BackColor = Color.Transparent
+    };
+
+    private static TableLayoutPanel CreateTwoColumnActionTable()
+    {
+        var table = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            Margin = Padding.Empty,
+            BackColor = Color.Transparent
+        };
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        return table;
+    }
+
+    private static Control CreateFieldStack(Control label, Control input, int width)
+    {
+        label.AutoSize = true;
+        label.Margin = new Padding(0, 0, 0, 3);
+        if (input is not FlowLayoutPanel)
+        {
+            input.Dock = DockStyle.Top;
+            input.Margin = Padding.Empty;
+        }
+        var panel = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            RowCount = 2,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(width, 0),
+            Margin = new Padding(0, 0, 14, 8),
+            Padding = Padding.Empty,
+            BackColor = Color.Transparent
+        };
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+        panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        panel.Controls.Add(label, 0, 0);
+        panel.Controls.Add(input, 0, 1);
+        return panel;
+    }
+
+    private static void StyleActionButton(Button button, int minWidth)
+    {
+        button.AutoSize = true;
+        button.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        button.MinimumSize = new Size(minWidth, 34);
+        button.Padding = new Padding(12, 4, 12, 4);
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        PerformLayout();
+        _printerGrid.Height = LogicalToDeviceUnits(145);
     }
 
     private async Task SaveSettingsAsync()
@@ -1876,32 +2202,34 @@ internal sealed class MainForm : Form
         grid.AllowUserToResizeRows = false;
         grid.RowHeadersVisible = false;
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+        grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
         grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         grid.BackgroundColor = SystemColors.Window;
         grid.BorderStyle = BorderStyle.None;
         grid.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
         grid.GridColor = Color.FromArgb(224, 230, 237);
-        grid.ColumnHeadersHeight = 38;
+        grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
         grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(35, 84, 135);
         grid.ColumnHeadersDefaultCellStyle.ForeColor = Color.White;
         grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9, FontStyle.Bold);
+        grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(6, 8, 6, 8);
+        grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.True;
         grid.EnableHeadersVisualStyles = false;
         grid.DefaultCellStyle.Font = new Font("Segoe UI", 9);
-        grid.DefaultCellStyle.Padding = new Padding(4, 2, 4, 2);
+        grid.DefaultCellStyle.Padding = new Padding(6, 5, 6, 5);
         grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(239, 244, 249);
-        grid.RowTemplate.Height = 32;
     }
 
-    private static Control CreateUsageLegend(Point location, int width)
+    private static Control CreateUsageLegend()
     {
         var legend = new FlowLayoutPanel
         {
-            Location = location,
-            Size = new Size(width, 28),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             BackColor = Color.Transparent,
-            Margin = Padding.Empty,
+            Margin = new Padding(0, 4, 0, 4),
             Padding = Padding.Empty
         };
         foreach (var (text, threshold) in new[] { ("0–50", 0), ("51–99", 51), ("100–149", 100), ("150+", 150) })
@@ -1910,7 +2238,9 @@ internal sealed class MainForm : Form
             legend.Controls.Add(new Label
             {
                 Text = text,
-                Size = new Size(88, 24),
+                AutoSize = true,
+                MinimumSize = new Size(72, 24),
+                Padding = new Padding(8, 3, 8, 3),
                 TextAlign = ContentAlignment.MiddleCenter,
                 BackColor = color,
                 ForeColor = Color.FromArgb(55, 55, 55),
@@ -1949,11 +2279,9 @@ internal sealed class MainForm : Form
                 button.BackColor = Color.White;
                 button.ForeColor = Color.FromArgb(35, 60, 86);
                 button.Cursor = Cursors.Hand;
-                button.Height = Math.Max(button.Height, 34);
             }
             else if (control is TextBox || control is NumericUpDown || control is DateTimePicker || control is ComboBox)
             {
-                control.Font = new Font("Segoe UI", 9);
                 control.BackColor = Color.White;
             }
             ApplyVisualTheme(control);
