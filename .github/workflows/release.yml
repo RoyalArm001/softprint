@@ -1,0 +1,90 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publish single-file Windows executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish EpsonAM5000Monitor/EpsonAM5000Monitor.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -o release-out
+
+      - name: Verify version and generate version.json
+        id: manifest
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exePath = 'release-out/EpsonAM5000Monitor.exe'
+          if (-not (Test-Path -LiteralPath $exePath)) {
+            throw "Published executable not found at $exePath"
+          }
+
+          $fileVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path $exePath).Path).FileVersion
+          if ([string]::IsNullOrWhiteSpace($fileVersion)) {
+            throw 'Could not read FileVersion from published executable.'
+          }
+
+          $normalizedExe = [version]$fileVersion
+          $tagName = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME } else { "v$($normalizedExe.Major).$($normalizedExe.Minor).$($normalizedExe.Build)" }
+          if ($env:REF_TYPE -eq 'tag') {
+            $tagRaw = $tagName.TrimStart('v', 'V')
+            $tagParts = $tagRaw.Split('.')
+            if ($tagParts.Count -eq 3) { $tagRaw = "$tagRaw.0" }
+            $parsedTag = [version]$tagRaw
+            if ($parsedTag -ne $normalizedExe) {
+              throw "Tag version ($parsedTag) does not match EXE FileVersion ($normalizedExe). Update EpsonAM5000Monitor.csproj first."
+            }
+          }
+
+          $sha256 = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $manifest = [ordered]@{
+            schemaVersion = 1
+            product       = 'EpsonAM5000Monitor'
+            version       = $normalizedExe.ToString()
+            fileName      = 'EpsonAM5000Monitor.exe'
+            sha256        = $sha256
+          }
+          $manifest | ConvertTo-Json | Set-Content -LiteralPath 'release-out/version.json' -Encoding UTF8
+          "tag_name=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding UTF8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.manifest.outputs.tag_name }}
+          name: Epson Printer Monitor ${{ steps.manifest.outputs.tag_name }}
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            release-out/EpsonAM5000Monitor.exe
+            release-out/version.json
+            release-out/LICENSE.txt

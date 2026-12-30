@@ -1,0 +1,30 @@
+# Build outputs
+bin/
+obj/
+publish/
+publish-*/
+release-*/
+
+# Compiled binaries and debug symbols (published via GitHub Releases)
+*.exe
+*.pdb
+*.dll
+*.deps.json
+*.runtimeconfig.json
+
+# Temp and backup files
+*.tmp
+*.part
+*.bak
+*.new
+
+# IDE and OS files
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+
+# Local scratch/capture files
+in

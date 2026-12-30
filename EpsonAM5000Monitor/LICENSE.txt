@@ -1,0 +1,5 @@
+Copyright © 2026 Mota Engil IT. Author: Sipan Danielyan. All rights reserved.
+
+Permission is granted to Mota Engil IT employees and other authorized users to install and use this application for internal printer-usage monitoring and reporting.
+
+Copying, redistribution, resale, sublicensing, or modification of this application is not authorized without written permission from the copyright holder.

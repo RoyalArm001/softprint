@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>EpsonAM5000Monitor</AssemblyName>
+    <RootNamespace>EpsonAM5000Monitor</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Version>1.0.22</Version>
+    <AssemblyVersion>1.0.22.0</AssemblyVersion>
+    <FileVersion>1.0.22.0</FileVersion>
+    <InformationalVersion>1.0.22</InformationalVersion>
+    <Company>Mota Engil IT</Company>
+    <Product>Epson Printer Monitor</Product>
+    <Copyright>Copyright © 2026 Mota Engil IT. Author: Sipan Danielyan. All rights reserved.</Copyright>
+    <Description>Epson printer usage and reporting monitor.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="LICENSE.txt" />
+    <Content Include="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
