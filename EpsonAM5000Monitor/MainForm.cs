@@ -11,8 +11,7 @@ namespace EpsonAM5000Monitor;
 
 internal sealed class MainForm : Form
 {
-    private const string DefaultUpdateUrl = "https://github.com/RoyalArm001/softprint";
-    private const string LegacyDefaultDriveFolderId = "1dNGnj4E_03HyZ4vmtB2-5bF02m1carDm";
+    private const string DefaultUpdateUrl = "https://drive.google.com/drive/folders/1dNGnj4E_03HyZ4vmtB2-5bF02m1carDm?usp=sharing";
     private static readonly TimeSpan AutoUpdateInterval = TimeSpan.FromHours(6);
     private static readonly TimeSpan AutoUpdateRetryInterval = TimeSpan.FromMinutes(30);
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -187,7 +186,7 @@ internal sealed class MainForm : Form
         _smtpPassword.Text = UnprotectPassword(savedSettings.ProtectedPassword);
         _emailRecipient.Text = savedSettings.EmailRecipient;
         var savedUpdateUrl = savedSettings.UpdateUrl?.Trim() ?? "";
-        _updateUrl.Text = string.IsNullOrWhiteSpace(savedUpdateUrl) || IsLegacyDriveUpdateUrl(savedUpdateUrl)
+        _updateUrl.Text = string.IsNullOrWhiteSpace(savedUpdateUrl) || IsLegacyDriveFileLink(savedUpdateUrl)
             ? DefaultUpdateUrl
             : savedUpdateUrl;
         _updateToken.Text = UnprotectPassword(savedSettings.ProtectedUpdateToken);
@@ -663,7 +662,7 @@ internal sealed class MainForm : Form
             "Ինքնաշխատ թարմացում՝ մեկնարկին և 6 ժամը մեկ", "Automatic update check: at startup and every 6 hours"));
         _updateUrl.SetBounds(22, 748, 640, 30);
         _updateUrl.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-        _updateUrl.PlaceholderText = DefaultUpdateUrl;
+        _updateUrl.PlaceholderText = "Google Drive folder link or https://github.com/owner/repo";
         page.Controls.Add(_updateUrl);
         BindText(_checkUpdateButton, "Ստուգել թարմացումը հիմա", "Check for updates now");
         _checkUpdateButton.SetBounds(678, 746, 200, 34);
@@ -678,8 +677,8 @@ internal sealed class MainForm : Form
         _updateToken.PlaceholderText = "github_pat_... (Contents: Read)";
         page.Controls.Add(_updateToken);
         page.Controls.Add(BindText(new Label { Location = new Point(22, 845), Size = new Size(860, 38), ForeColor = Color.DimGray },
-            "Հրապարակեք GitHub Release (version.json և EpsonAM5000Monitor.exe)։ Token-ը պահվում է կոդավորված։ Տվյալները մնում են C:\\Mota-Printer պանակում։",
-            "Publish a GitHub Release with version.json and EpsonAM5000Monitor.exe. Token is stored encrypted. App data remains in C:\\Mota-Printer."));
+            "Google Drive (info + new) կամ GitHub Release (version.json և EpsonAM5000Monitor.exe)։ Տվյալները մնում են C:\\Mota-Printer պանակում։",
+            "Google Drive (info + new) or GitHub Release (version.json and EpsonAM5000Monitor.exe). App data remains in C:\\Mota-Printer."));
 
         page.Controls.Add(BindText(new Label
         {
@@ -1205,14 +1204,10 @@ internal sealed class MainForm : Form
         return peSig[0] == (byte)'P' && peSig[1] == (byte)'E' && peSig[2] == 0 && peSig[3] == 0;
     }
 
-    private static bool IsLegacyDriveUpdateUrl(string value)
-    {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
-            || !uri.Host.EndsWith("drive.google.com", StringComparison.OrdinalIgnoreCase))
-            return false;
-        return uri.AbsolutePath.Contains("/file/d/", StringComparison.OrdinalIgnoreCase)
-               || value.Contains(LegacyDefaultDriveFolderId, StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsLegacyDriveFileLink(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri)
+        && uri.Host.EndsWith("drive.google.com", StringComparison.OrdinalIgnoreCase)
+        && uri.AbsolutePath.Contains("/file/d/", StringComparison.OrdinalIgnoreCase);
 
     private static bool TryParseGitHubRepository(string value, out string owner, out string repo)
     {

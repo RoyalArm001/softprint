@@ -27,22 +27,24 @@ Job History CSV ներմուծելիս ծրագիրը խմբավորում է տ
 
 Ծրագիրը գաղտնաբառ չի պահում։ Այն կարդում է տպիչի տեղական Usage Status էջը և ընդունում է ինքնաստորագրված HTTPS վկայագիրը. օգտագործեք վստահելի ներքին ցանցում։
 
-## Ավտոմատ թարմացում GitHub Releases-ից
+## Ավտոմատ թարմացում (Google Drive կամ GitHub Releases)
 
-Ծրագիրը լռելյայն ստուգում է թարմացումները `https://github.com/RoyalArm001/softprint` ռեպոյի վերջին Release-ից՝ մեկնարկից ~30 վայրկյան անց և ապա յուրաքանչյուր 6 ժամը մեկ։
+Ծրագիրը ստուգում է թարմացումները մեկնարկից ~30 վայրկյան անց և ապա յուրաքանչյուր 6 ժամը մեկ (սխալի դեպքում՝ 30 րոպեից)։
 
-- **Public ռեպո**․ ծրագիրն ուղղակի ներբեռնում է `version.json` և `EpsonAM5000Monitor.exe` ֆայլերը՝ առանց token-ի։
-- **Private ռեպո**․ 3-րդ էջում (**Կարգավորումներ**) լրացրեք fine-grained read-only GitHub Token (`Contents: Read`)։ Այն պահվում է Windows DPAPI-ով կոդավորված։
-- Ներբեռնումից հետո ծրագիրը ստուգում է SHA-256 հեշը և `FileVersion`-ը, ապա ինքնաշխատ փոխարինում է իրեն և վերագործարկվում։
+- **Google Drive (լռելյայն, առանց token)**․ ընդհանուր պանակ (`info/version.json` և `new/EpsonAM5000Monitor.exe`)։
+- **GitHub Releases (ըստ ցանկության)**․ Կարգավորումներում կարող եք տեղադրել `https://github.com/RoyalArm001/softprint` հղումը։
+  - **Public ռեպո**․ ուղղակի ներբեռնում՝ առանց token-ի։
+  - **Private ռեպո**․ լրացրեք fine-grained read-only GitHub Token (`Contents: Read`), որը պահվում է Windows DPAPI-ով կոդավորված։
+- Ներբեռնումից հետո ծրագիրը ստուգում է PE, SHA-256 հեշը և `FileVersion`-ը, ապա ինքնաշխատ փոխարինում է իրեն և վերագործարկվում։
 
 ### Նոր տարբերակ թողարկելու համար
 
-1. Բարձրացրեք տարբերակը `EpsonAM5000Monitor/EpsonAM5000Monitor.csproj` ֆայլում (օր.՝ `1.0.23`)։
+1. Բարձրացրեք տարբերակը `EpsonAM5000Monitor/EpsonAM5000Monitor.csproj` ֆայլում (օր.՝ `1.0.24`)։
 2. Commit + tag push արեք․
 
 ```bash
-git tag v1.0.23
+git tag v1.0.24
 git push origin main --tags
 ```
 
-GitHub Actions-ը (`.github/workflows/release.yml`) ավտոմատ կհավաքի `EpsonAM5000Monitor.exe`-ն, կստեղծի SHA-256-ով `version.json`-ը և կհրապարակի GitHub Release։
+GitHub Actions-ը (`.github/workflows/release.yml`) ավտոմատ կհավաքի `EpsonAM5000Monitor.exe`-ն, կստեղծի SHA-256-ով `version.json`-ը և կհրապարակի GitHub Release։ Google Drive-ի համար թարմացրեք նախ `new/EpsonAM5000Monitor.exe`-ն, ապա `info/version.json`-ը։

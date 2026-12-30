@@ -1,3 +1,4 @@
+using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
 
@@ -88,19 +89,31 @@ internal static class AppStorage
     {
         Directory.CreateDirectory(path);
 
-        var currentUser = WindowsIdentity.GetCurrent().User
-            ?? throw new UnauthorizedAccessException("The current Windows user could not be identified.");
-        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        var security = new DirectorySecurity();
-        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        try
+        {
+            var currentUser = WindowsIdentity.GetCurrent().User
+                ?? throw new UnauthorizedAccessException("The current Windows user could not be identified.");
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
 
-        const InheritanceFlags inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-        security.AddAccessRule(new FileSystemAccessRule(currentUser, FileSystemRights.FullControl, inheritance,
-            PropagationFlags.None, AccessControlType.Allow));
-        security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inheritance,
-            PropagationFlags.None, AccessControlType.Allow));
+            const InheritanceFlags inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            security.AddAccessRule(new FileSystemAccessRule(currentUser, FileSystemRights.FullControl, inheritance,
+                PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, inheritance,
+                PropagationFlags.None, AccessControlType.Allow));
 
-        new DirectoryInfo(path).SetAccessControl(security);
+            new DirectoryInfo(path).SetAccessControl(security);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Folders copied from another PC or created by an administrator may deny WRITE_DAC.
+            // Still use the directory when the current user can read and write files inside it.
+        }
+        catch (SecurityException)
+        {
+        }
+
         ProbeWriteAccess(path);
     }
 
