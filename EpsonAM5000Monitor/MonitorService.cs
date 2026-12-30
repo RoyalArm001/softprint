@@ -265,6 +265,14 @@ internal sealed class MonitorService : IDisposable
         .Select(row => new ReportItem(row.Printer, row.User, row.Printed, row.Scanned, row.Printed + row.Scanned))
         .ToList();
 
+    public IReadOnlyList<DailyReportEntry> GetAllDailyReportEntries() => ReadReportRows()
+        .Select(row => new DailyReportEntry(row.Date, row.Printer, row.User, row.Printed, row.Scanned, row.Printed + row.Scanned))
+        .OrderByDescending(row => row.Date, StringComparer.Ordinal)
+        .ThenBy(row => row.Printer, StringComparer.OrdinalIgnoreCase)
+        .ThenByDescending(row => row.TotalPages)
+        .ThenBy(row => row.User, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
     public IReadOnlySet<string> GetReportDatesWithData() => ReadReportRows()
         .Select(row => row.Date.Trim())
         .Where(date => date.Length == 10)
@@ -1378,6 +1386,7 @@ internal sealed class MonitorService : IDisposable
 
     public sealed record RefreshResult(int Successful, int Total, DateTime CheckedAt, IReadOnlyList<string> Issues);
 
+    public sealed record DailyReportEntry(string Date, string Printer, string User, int PrintedPages, int ScannedPages, int TotalPages);
     public sealed record ReportItem(string Printer, string User, int PrintedPages, int ScannedPages, int TotalPages);
     public sealed record MonthlyReportItem(string Month, string Printer, string User, string Activity, int Jobs, int Successful, int Canceled, int PrintedPages, int ScannedPages);
     private sealed record MonthlySummary(string Month, string Printer, string User, string Activity, int Jobs, int Successful, int Canceled, int PrintedPages, int ScannedPages);

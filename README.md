@@ -46,3 +46,14 @@ git push origin main --tags
 ```
 
 GitHub Actions-ը (`.github/workflows/release.yml`) ավտոմատ կհավաքի `EpsonAM5000Monitor.exe`-ն, կստեղծի SHA-256-ով `version.json`-ը և կհրապարակի GitHub Release։
+
+## Google Sheets առցանց (live) սինխրոնացում
+
+Ծրագիրը կարող է live թարմացնել Google Sheets փաստաթուղթը՝ ավտոմատ ստեղծելով և թարմացնելով **`Overview`**, **`Daily Report`**, **`Monthly Report`**, **`Printers`** և ամեն ամսվա առանձին **`YYYY-MM`** էջերը (ձեռքով ստեղծված այլ էջերը չեն ջնջվում)։
+
+1. Եթե ֆայլը Excel է (`.xls`/`.xlsx`), բացեք այն Google Sheets-ում → **File → Save as Google Sheets**։
+2. Ծրագրի **Կարգավորումներ** էջում սեղմեք **Պատճենել Apps Script-ը** (`EpsonAM5000Monitor/GoogleSheetsSync.gs`)։
+3. Google Sheet-ում բացեք **Extensions → Apps Script**, տեղադրեք կոդը `Code.gs`-ում և պահպանեք։
+4. **Project Settings → Script properties**-ում ավելացրեք `SYNC_SECRET` (ուժեղ գաղտնի արժեք)։
+5. **Deploy → New deployment → Web app** (`Execute as: Me`, `Who has access: Anyone`)։
+6. Web App URL-ը և `SYNC_SECRET`-ը մուտքագրեք ծրագրում և սեղմեք **Սինխրոնացնել հիմա**։ Գաղտնաբառը պահվում է Windows DPAPI-ով կոդավորված։

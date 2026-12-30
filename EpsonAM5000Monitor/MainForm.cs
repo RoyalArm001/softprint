@@ -59,6 +59,12 @@ internal sealed class MainForm : Form
     private readonly TextBox _updateUrl = new();
     private readonly TextBox _updateToken = new();
     private readonly Button _checkUpdateButton = new();
+    private readonly CheckBox _sheetsSyncEnabled = new();
+    private readonly TextBox _sheetsWebAppUrl = new();
+    private readonly TextBox _sheetsSecret = new();
+    private readonly Button _syncSheetsButton = new();
+    private readonly Button _copySheetsScriptButton = new();
+    private readonly Label _sheetsSyncStatus = new();
     private readonly Button _stopExitButton = new();
     private readonly Button _selfDeleteButton = new();
     private readonly Label _emailLoginStatus = new();
@@ -94,6 +100,10 @@ internal sealed class MainForm : Form
     private string _lastUpdateCheckUtc = "";
     private DateTime _nextAutoUpdateCheckUtc = DateTime.MinValue;
     private bool _updateInProgress;
+    private bool _sheetsSyncInProgress;
+    private bool _sheetsDirty = true;
+    private string _lastSheetsFingerprint = "";
+    private DateTime _nextSheetsSyncUtc = DateTime.MinValue;
     private bool _scheduleTickRunning;
     private bool _printerProbeRunning;
 
@@ -193,6 +203,9 @@ internal sealed class MainForm : Form
             ? DefaultUpdateUrl
             : savedUpdateUrl;
         _updateToken.Text = UnprotectPassword(savedSettings.ProtectedUpdateToken);
+        _sheetsSyncEnabled.Checked = savedSettings.SheetsSyncEnabled;
+        _sheetsWebAppUrl.Text = savedSettings.SheetsWebAppUrl?.Trim() ?? "";
+        _sheetsSecret.Text = UnprotectPassword(savedSettings.ProtectedSheetsSecret);
         _emailSendTime.Value = DateTime.Today.Add(ParseClock(savedSettings.EmailSendTime, "09:00"));
         _lastEmailReportDate = savedSettings.LastEmailReportDate;
         _lastEmailMonthlyReport = savedSettings.LastEmailMonthlyReport;
@@ -255,6 +268,7 @@ internal sealed class MainForm : Form
                 if (IsDisposed || Disposing) return;
                 RefreshMonthlyReport();
                 RefreshDailyReport();
+                _sheetsDirty = true;
             })); }
             catch (InvalidOperationException) { }
         };
@@ -265,6 +279,7 @@ internal sealed class MainForm : Form
             {
                 if (IsDisposed || Disposing) return;
                 DisplayPrinters(printers);
+                _sheetsDirty = true;
             })); }
             catch (InvalidOperationException) { }
         };
@@ -686,19 +701,56 @@ internal sealed class MainForm : Form
 
         page.Controls.Add(BindText(new Label
         {
-            Location = new Point(22, 893), Size = new Size(460, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold), ForeColor = Color.FromArgb(140, 35, 35)
+            Location = new Point(22, 893), Size = new Size(560, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold)
+        }, "Google Sheets առցանց սինխրոնացում (live)", "Google Sheets live sync"));
+        BindText(_sheetsSyncEnabled, "Ավտոմատ ուղարկել թարմացումները Google Sheets (live)", "Automatically sync updates to Google Sheets (live)");
+        _sheetsSyncEnabled.AutoSize = true;
+        _sheetsSyncEnabled.Location = new Point(22, 921);
+        _sheetsSyncEnabled.CheckedChanged += (_, _) => { _sheetsDirty = true; _nextSheetsSyncUtc = DateTime.MinValue; };
+        page.Controls.Add(_sheetsSyncEnabled);
+        page.Controls.Add(BindText(new Label { Location = new Point(22, 950), Size = new Size(640, 22) },
+            "Google Apps Script Web App հղում", "Google Apps Script Web App URL"));
+        _sheetsWebAppUrl.SetBounds(22, 972, 640, 30);
+        _sheetsWebAppUrl.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        _sheetsWebAppUrl.PlaceholderText = "https://script.google.com/macros/s/.../exec";
+        page.Controls.Add(_sheetsWebAppUrl);
+        BindText(_syncSheetsButton, "Սինխրոնացնել հիմա", "Sync now");
+        _syncSheetsButton.SetBounds(678, 970, 200, 34);
+        _syncSheetsButton.Click += async (_, _) => await SyncGoogleSheetsNowAsync();
+        page.Controls.Add(_syncSheetsButton);
+        page.Controls.Add(BindText(new Label { Location = new Point(22, 1009), Size = new Size(640, 22) },
+            "Sync գաղտնաբառ (SYNC_SECRET)", "Sync secret (SYNC_SECRET)"));
+        _sheetsSecret.SetBounds(22, 1031, 640, 30);
+        _sheetsSecret.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        _sheetsSecret.UseSystemPasswordChar = true;
+        BindPlaceholder(_sheetsSecret, "նույն SYNC_SECRET-ը՝ Apps Script-ից", "same SYNC_SECRET set in Apps Script");
+        page.Controls.Add(_sheetsSecret);
+        BindText(_copySheetsScriptButton, "Պատճենել Apps Script-ը", "Copy Apps Script");
+        _copySheetsScriptButton.SetBounds(678, 1029, 200, 34);
+        _copySheetsScriptButton.Click += (_, _) => CopyGoogleSheetsScript();
+        page.Controls.Add(_copySheetsScriptButton);
+        BindText(_sheetsSyncStatus,
+            "Ավտոմատ կառուցում է Overview, Daily Report, Monthly Report, Printers և ամսվա էջերը (YYYY-MM)։ Սկզբում Excel ֆայլը պահեք որպես Google Sheets։",
+            "Automatically builds Overview, Daily Report, Monthly Report, Printers, and YYYY-MM tabs. Convert Excel files to Google Sheets first.");
+        _sheetsSyncStatus.SetBounds(22, 1067, 860, 40);
+        _sheetsSyncStatus.ForeColor = Color.DimGray;
+        page.Controls.Add(_sheetsSyncStatus);
+
+        page.Controls.Add(BindText(new Label
+        {
+            Location = new Point(22, 1118), Size = new Size(460, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold), ForeColor = Color.FromArgb(140, 35, 35)
         }, "Ծրագրի կառավարում և ինքնաջնջում", "Service control & uninstall"));
         BindText(_stopExitButton, "Կանգնեցնել և փակել ծրագիրը", "Stop & Exit");
-        _stopExitButton.SetBounds(22, 923, 250, 38);
+        _stopExitButton.SetBounds(22, 1148, 250, 38);
         _stopExitButton.Click += (_, _) => ConfirmStopAndExit();
         page.Controls.Add(_stopExitButton);
         BindText(_selfDeleteButton, "Կանգնեցնել և ինքնաջնջել ծրագիրը", "Stop & Self-delete");
-        _selfDeleteButton.SetBounds(286, 923, 290, 38);
+        _selfDeleteButton.SetBounds(286, 1148, 290, 38);
         _selfDeleteButton.Click += (_, _) => ConfirmStopAndSelfDelete();
         page.Controls.Add(_selfDeleteButton);
         page.Controls.Add(BindText(new Label
         {
-            Location = new Point(22, 967), Size = new Size(880, 42), ForeColor = Color.DimGray
+            Location = new Point(22, 1192), Size = new Size(880, 42), ForeColor = Color.DimGray
         }, "Ծրագիրը կարելի է փակել միայն Կարգավորումներ էջից։ «Ինքնաջնջել» կոճակը կանգնեցնում է սերվիսը, հեռացնում ավտոմատ մեկնարկը, shortcut-ները և ջնջում ծրագրի ֆայլերը։",
            "The application can only be closed from Settings. Self-delete stops the service, removes startup and shortcuts, and deletes the application files."));
         return page;
@@ -928,6 +980,9 @@ internal sealed class MainForm : Form
             LastEmailMonthlyReport = _lastEmailMonthlyReport,
             UpdateUrl = _updateUrl.Text.Trim(),
             ProtectedUpdateToken = ProtectPassword(_updateToken.Text.Trim()),
+            SheetsSyncEnabled = _sheetsSyncEnabled.Checked,
+            SheetsWebAppUrl = _sheetsWebAppUrl.Text.Trim(),
+            ProtectedSheetsSecret = ProtectPassword(_sheetsSecret.Text.Trim()),
             LastUpdateCheckDate = _lastUpdateCheckDate,
             LastUpdateCheckUtc = _lastUpdateCheckUtc
         };
@@ -1010,6 +1065,8 @@ internal sealed class MainForm : Form
             if (IsDisposed || Disposing) return;
             await TrySendMonthlyEmailAsync(now);
             if (IsDisposed || Disposing) return;
+            await TrySyncGoogleSheetsAsync();
+            if (IsDisposed || Disposing) return;
             var monthKey = now.ToString("yyyy-MM");
             if (now.Day == DateTime.DaysInMonth(now.Year, now.Month)
                 && now.TimeOfDay >= new TimeSpan(23, 55, 0)
@@ -1051,6 +1108,132 @@ internal sealed class MainForm : Form
         finally
         {
             _scheduleTickRunning = false;
+        }
+    }
+
+    private void CopyGoogleSheetsScript()
+    {
+        try
+        {
+            var script = GoogleSheetsSyncClient.LoadEmbeddedScript();
+            Clipboard.SetText(script);
+            MessageBox.Show(this,
+                AppText.Pick(
+                    "Apps Script կոդը պատճենվեց clipboard-ում։\n\n1. Google Sheets-ում բացեք Extensions → Apps Script\n2. Տեղադրեք կոդը Code.gs-ում և պահպանեք\n3. Project Settings → Script properties-ում ավելացրեք SYNC_SECRET\n4. Deploy → New deployment → Web app (Execute as: Me, Access: Anyone)\n5. Հղումն ու SYNC_SECRET-ը տեղադրեք այստեղ և սեղմեք «Սինխրոնացնել հիմա»։",
+                    "Apps Script code copied to clipboard.\n\n1. In Google Sheets, open Extensions -> Apps Script\n2. Paste into Code.gs and Save\n3. In Project Settings -> Script properties, add SYNC_SECRET\n4. Deploy -> New deployment -> Web app (Execute as: Me, Access: Anyone)\n5. Paste the Web app URL and SYNC_SECRET here and click Sync now."),
+                AppText.Pick("Apps Script պատճենվեց", "Apps Script copied"),
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, AppText.Pick("Սխալ", "Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private async Task SyncGoogleSheetsNowAsync()
+    {
+        try { PersistPreferences(); }
+        catch (Exception ex)
+        {
+            _status.Text = AppText.Pick($"Կարգավորումները չպահպանվեցին՝ {ex.Message}", $"Settings could not be saved: {ex.Message}");
+            return;
+        }
+        await RunGoogleSheetsSyncAsync(force: true, showDialogs: true);
+    }
+
+    private async Task TrySyncGoogleSheetsAsync()
+    {
+        if (!_sheetsSyncEnabled.Checked || _sheetsSyncInProgress || !_sheetsDirty) return;
+        if (DateTime.UtcNow < _nextSheetsSyncUtc) return;
+        if (string.IsNullOrWhiteSpace(_sheetsWebAppUrl.Text) || string.IsNullOrWhiteSpace(_sheetsSecret.Text)) return;
+        await RunGoogleSheetsSyncAsync(force: false, showDialogs: false);
+    }
+
+    private async Task RunGoogleSheetsSyncAsync(bool force, bool showDialogs)
+    {
+        if (_sheetsSyncInProgress) return;
+        _sheetsSyncInProgress = true;
+        _syncSheetsButton.Enabled = false;
+        try
+        {
+            var daily = _monitor.GetAllDailyReportEntries();
+            var monthly = _monitor.GetMonthlyReportItems();
+            var printers = _monitor.GetPrinters()
+                .Select(p =>
+                {
+                    _printerConnectionStates.TryGetValue(p.Id, out var conn);
+                    return new GoogleSheetsSyncClient.PrinterPayload(
+                        p.Name,
+                        p.Address,
+                        p.QueueMatch,
+                        p.HasWebConfigPassword,
+                        conn?.IsOnline,
+                        conn?.Format() ?? AppText.Pick("Չի ստուգվել", "Not checked"));
+                })
+                .ToList();
+
+            var fingerprint = GoogleSheetsSyncClient.ComputeFingerprint(daily, monthly, printers);
+            if (!force && string.Equals(fingerprint, _lastSheetsFingerprint, StringComparison.Ordinal))
+            {
+                _sheetsDirty = false;
+                _nextSheetsSyncUtc = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+                return;
+            }
+
+            _sheetsSyncStatus.Text = AppText.Pick("Սինխրոնացնում եմ Google Sheets-ի հետ…", "Syncing with Google Sheets…");
+            _sheetsSyncStatus.ForeColor = Color.DarkGoldenrod;
+
+            var appVersion = FileVersionInfo.GetVersionInfo(Application.ExecutablePath).FileVersion ?? "1.0";
+            var result = await GoogleSheetsSyncClient.PushAsync(
+                _sheetsWebAppUrl.Text.Trim(),
+                _sheetsSecret.Text.Trim(),
+                appVersion,
+                daily,
+                monthly,
+                printers,
+                _lifetimeCts.Token);
+            if (IsDisposed || Disposing) return;
+
+            if (result.Success)
+            {
+                _lastSheetsFingerprint = fingerprint;
+                _sheetsDirty = false;
+                _nextSheetsSyncUtc = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+                _sheetsSyncStatus.Text = $"{result.Message} ({DateTime.Now:HH:mm:ss})";
+                _sheetsSyncStatus.ForeColor = Color.ForestGreen;
+                _status.Text = result.Message;
+                if (showDialogs)
+                    MessageBox.Show(this, result.Message, AppText.Pick("Google Sheets թարմացվեց", "Google Sheets synced"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else
+            {
+                _nextSheetsSyncUtc = DateTime.UtcNow + TimeSpan.FromMinutes(5);
+                _sheetsSyncStatus.Text = result.Message;
+                _sheetsSyncStatus.ForeColor = Color.Firebrick;
+                if (showDialogs)
+                    MessageBox.Show(this, result.Message, AppText.Pick("Google Sheets սխալ", "Google Sheets error"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!IsDisposed && !Disposing)
+            {
+                _nextSheetsSyncUtc = DateTime.UtcNow + TimeSpan.FromMinutes(5);
+                var message = AppText.Pick($"Google Sheets կապի սխալ՝ {ex.Message}", $"Google Sheets sync error: {ex.Message}");
+                _sheetsSyncStatus.Text = message;
+                _sheetsSyncStatus.ForeColor = Color.Firebrick;
+                if (showDialogs)
+                    MessageBox.Show(this, message, AppText.Pick("Google Sheets սխալ", "Google Sheets error"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+        finally
+        {
+            _sheetsSyncInProgress = false;
+            if (!IsDisposed && !Disposing) _syncSheetsButton.Enabled = true;
         }
     }
 
@@ -1589,6 +1772,9 @@ internal sealed class MainForm : Form
         public string LastEmailMonthlyReport { get; set; } = "";
         public string UpdateUrl { get; set; } = "";
         public string ProtectedUpdateToken { get; set; } = "";
+        public bool SheetsSyncEnabled { get; set; }
+        public string SheetsWebAppUrl { get; set; } = "";
+        public string ProtectedSheetsSecret { get; set; } = "";
         public string LastUpdateCheckDate { get; set; } = "";
         public string LastUpdateCheckUtc { get; set; } = "";
     }
