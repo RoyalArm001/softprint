@@ -17,11 +17,19 @@ internal static class SnmpLiteClient
         int MaxCapacity,
         int? Percent);
 
-    public static async Task<int?> ReadTotalPageCountAsync(string host, string community, CancellationToken cancellationToken)
+    public static async Task<string?> ReadSysDescrAsync(string host, string community, CancellationToken cancellationToken, int timeoutMs = 1200)
     {
         if (string.IsNullOrWhiteSpace(host)) return null;
         var cleanCommunity = string.IsNullOrWhiteSpace(community) ? "public" : community.Trim();
-        var value = await GetSingleAsync(host, cleanCommunity, [1, 3, 6, 1, 2, 1, 43, 10, 2, 1, 4, 1, 1], cancellationToken);
+        var value = await GetSingleAsync(host, cleanCommunity, [1, 3, 6, 1, 2, 1, 1, 1, 0], cancellationToken, timeoutMs);
+        return value is SnmpValue.StringValue s && !string.IsNullOrWhiteSpace(s.Value) ? s.Value.Trim() : null;
+    }
+
+    public static async Task<int?> ReadTotalPageCountAsync(string host, string community, CancellationToken cancellationToken, int timeoutMs = 2200)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return null;
+        var cleanCommunity = string.IsNullOrWhiteSpace(community) ? "public" : community.Trim();
+        var value = await GetSingleAsync(host, cleanCommunity, [1, 3, 6, 1, 2, 1, 43, 10, 2, 1, 4, 1, 1], cancellationToken, timeoutMs);
         return value is SnmpValue.IntegerValue i && i.Value >= 0 ? (int)Math.Min(int.MaxValue, i.Value) : null;
     }
 
@@ -75,12 +83,12 @@ internal static class SnmpLiteClient
         return result;
     }
 
-    private static async Task<SnmpValue?> GetSingleAsync(string host, string community, int[] oid, CancellationToken cancellationToken)
+    private static async Task<SnmpValue?> GetSingleAsync(string host, string community, int[] oid, CancellationToken cancellationToken, int timeoutMs = 2200)
     {
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromMilliseconds(2200));
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(timeoutMs));
 
             IPAddress? targetIp = null;
             if (!IPAddress.TryParse(host, out targetIp))

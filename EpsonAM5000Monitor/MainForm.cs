@@ -903,7 +903,12 @@ internal sealed class MainForm : Form
         _cancelEdit.Margin = new Padding(0, 0, 10, 8);
         _cancelEdit.Visible = false;
         _cancelEdit.Click += (_, _) => CancelPrinterEdit();
-        printerButtons.Controls.AddRange([_savePrinter, _editPrinter, _syncJobHistoryButton, removePrinterBtn, _cancelEdit]);
+        var discoverPrintersBtn = BindText(new Button { Margin = new Padding(0, 0, 10, 8) }, "🔍 Հայտնաբերել տպիչները", "🔍 Discover printers");
+        StyleActionButton(discoverPrintersBtn, minWidth: 195);
+        discoverPrintersBtn.ForeColor = Color.FromArgb(24, 72, 134);
+        discoverPrintersBtn.BackColor = Color.FromArgb(235, 243, 252);
+        discoverPrintersBtn.Click += (_, _) => OpenPrinterDiscoveryDialog();
+        printerButtons.Controls.AddRange([discoverPrintersBtn, _savePrinter, _editPrinter, _syncJobHistoryButton, removePrinterBtn, _cancelEdit]);
         printersBody.Controls.Add(printerButtons);
 
         ConfigureGrid(_printerGrid);
@@ -1202,6 +1207,31 @@ internal sealed class MainForm : Form
         if (_printerSnmpFieldHost is not null) _printerSnmpFieldHost.Visible = isSnmp || isEpson;
         if (_printerWebFieldsHost is not null) _printerWebFieldsHost.Visible = isEpson;
         _syncJobHistoryButton.Visible = isEpson;
+    }
+
+    private void OpenPrinterDiscoveryDialog()
+    {
+        using var dialog = new PrinterDiscoveryDialog(_monitor.GetPrinters());
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.SelectedPrinters.Count == 0) return;
+        var added = _monitor.AddPrintersBulk(dialog.SelectedPrinters);
+        if (added > 0)
+        {
+            _ = RefreshPrinterSuppliesAsync();
+            _ = RefreshPrinterConnectionStatusesAsync();
+            MessageBox.Show(this,
+                AppText.Pick(
+                    $"Հաջողությամբ ավելացվեց {added} տպիչ։ Կապի, հաշվիչների և թանաքի մակարդակների ստուգումն արդեն սկսվել է։",
+                    $"Added {added} printers. Connection, counter, and ink/toner checks have started."),
+                AppText.Pick("Տպիչները ավելացվեցին", "Printers added"),
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        else
+        {
+            MessageBox.Show(this,
+                AppText.Pick("Ընտրված տպիչներն արդեն ավելացված են։", "The selected printers are already added."),
+                AppText.Pick("Տեղեկություն", "Information"),
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
     }
 
     private void RemoveSelectedPrinter()

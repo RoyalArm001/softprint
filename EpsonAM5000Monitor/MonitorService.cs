@@ -244,6 +244,44 @@ internal sealed class MonitorService : IDisposable
         RefreshNow();
     }
 
+    public int AddPrintersBulk(IEnumerable<PrinterDiscoveryService.DiscoveredPrinter> discovered)
+    {
+        var added = 0;
+        lock (_configLock)
+        {
+            foreach (var item in discovered)
+            {
+                var name = item.Name.Trim();
+                var queueMatch = item.QueueMatch.Trim();
+                var type = string.IsNullOrWhiteSpace(item.PrinterType) ? PrinterTypes.SnmpGeneric : item.PrinterType;
+                var isWindowsOnly = string.Equals(type, PrinterTypes.WindowsQueueOnly, StringComparison.OrdinalIgnoreCase);
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(queueMatch)) continue;
+                var normalized = string.IsNullOrWhiteSpace(item.Address) ? "" : NormalizeAddress(item.Address.Trim());
+                if (!isWindowsOnly && string.IsNullOrWhiteSpace(normalized)) continue;
+                if (!isWindowsOnly && _printers.Any(p => p.Address.Equals(normalized, StringComparison.OrdinalIgnoreCase))) continue;
+                if (isWindowsOnly && _printers.Any(p => p.QueueMatch.Equals(queueMatch, StringComparison.OrdinalIgnoreCase))) continue;
+
+                _printers.Add(new PrinterConfig
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    Name = name,
+                    Address = normalized,
+                    QueueMatch = queueMatch,
+                    PrinterType = type,
+                    SnmpCommunity = string.IsNullOrWhiteSpace(item.SnmpCommunity) ? "public" : item.SnmpCommunity.Trim()
+                });
+                added++;
+            }
+            if (added > 0) SavePrinters();
+        }
+        if (added > 0)
+        {
+            PrintersUpdated?.Invoke(GetPrinters());
+            RefreshNow();
+        }
+        return added;
+    }
+
     public void RemovePrinter(string id)
     {
         lock (_configLock)
