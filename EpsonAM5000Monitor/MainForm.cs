@@ -11,7 +11,7 @@ namespace EpsonAM5000Monitor;
 
 internal sealed class MainForm : Form
 {
-    private const string DefaultUpdateUrl = "https://drive.google.com/drive/folders/1dNGnj4E_03HyZ4vmtB2-5bF02m1carDm?usp=sharing";
+    private const string DefaultUpdateUrl = "https://github.com/RoyalArm001/softprint";
     private static readonly TimeSpan AutoUpdateInterval = TimeSpan.FromHours(6);
     private static readonly TimeSpan AutoUpdateRetryInterval = TimeSpan.FromMinutes(30);
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -186,7 +186,7 @@ internal sealed class MainForm : Form
         _smtpPassword.Text = UnprotectPassword(savedSettings.ProtectedPassword);
         _emailRecipient.Text = savedSettings.EmailRecipient;
         var savedUpdateUrl = savedSettings.UpdateUrl?.Trim() ?? "";
-        _updateUrl.Text = string.IsNullOrWhiteSpace(savedUpdateUrl) || IsLegacyDriveFileLink(savedUpdateUrl)
+        _updateUrl.Text = string.IsNullOrWhiteSpace(savedUpdateUrl) || IsGoogleDriveUrl(savedUpdateUrl)
             ? DefaultUpdateUrl
             : savedUpdateUrl;
         _updateToken.Text = UnprotectPassword(savedSettings.ProtectedUpdateToken);
@@ -658,11 +658,11 @@ internal sealed class MainForm : Form
         foreach (var field in new[] { _smtpHost, _smtpUser, _smtpPassword })
             field.TextChanged += (_, _) => ResetEmailLoginVerification();
         _smtpPort.ValueChanged += (_, _) => ResetEmailLoginVerification();
-        page.Controls.Add(BindText(new Label { Location = new Point(22, 722), Size = new Size(520, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold) },
-            "Ինքնաշխատ թարմացում՝ մեկնարկին և 6 ժամը մեկ", "Automatic update check: at startup and every 6 hours"));
+        page.Controls.Add(BindText(new Label { Location = new Point(22, 722), Size = new Size(560, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold) },
+            "Ինքնաշխատ թարմացում (GitHub)՝ մեկնարկին և 6 ժամը մեկ", "Automatic update check (GitHub): at startup and every 6 hours"));
         _updateUrl.SetBounds(22, 748, 640, 30);
         _updateUrl.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-        _updateUrl.PlaceholderText = "Google Drive folder link or https://github.com/owner/repo";
+        _updateUrl.PlaceholderText = DefaultUpdateUrl;
         page.Controls.Add(_updateUrl);
         BindText(_checkUpdateButton, "Ստուգել թարմացումը հիմա", "Check for updates now");
         _checkUpdateButton.SetBounds(678, 746, 200, 34);
@@ -677,8 +677,8 @@ internal sealed class MainForm : Form
         _updateToken.PlaceholderText = "github_pat_... (Contents: Read)";
         page.Controls.Add(_updateToken);
         page.Controls.Add(BindText(new Label { Location = new Point(22, 845), Size = new Size(860, 38), ForeColor = Color.DimGray },
-            "Google Drive (info + new) կամ GitHub Release (version.json և EpsonAM5000Monitor.exe)։ Տվյալները մնում են C:\\Mota-Printer պանակում։",
-            "Google Drive (info + new) or GitHub Release (version.json and EpsonAM5000Monitor.exe). App data remains in C:\\Mota-Printer."));
+            "Թարմացումները ներբեռնվում են GitHub Release-ից (version.json և EpsonAM5000Monitor.exe)։ Token-ը պահվում է կոդավորված։ Տվյալները մնում են C:\\Mota-Printer պանակում։",
+            "Updates are downloaded from GitHub Releases (version.json and EpsonAM5000Monitor.exe). Token is stored encrypted. App data remains in C:\\Mota-Printer."));
 
         page.Controls.Add(BindText(new Label
         {
@@ -1025,7 +1025,7 @@ internal sealed class MainForm : Form
     {
         if (string.IsNullOrWhiteSpace(_updateUrl.Text))
         {
-            _status.Text = AppText.Pick("Մուտքագրեք GitHub ռեպոյի կամ թարմացման պանակի հղումը։", "Enter the GitHub repository or update folder URL first.");
+            _status.Text = AppText.Pick("Մուտքագրեք GitHub ռեպոյի հղումը։", "Enter the GitHub repository URL first.");
             return;
         }
 
@@ -1059,10 +1059,11 @@ internal sealed class MainForm : Form
             var agentVersion = FileVersionInfo.GetVersionInfo(Application.ExecutablePath).FileVersion ?? "1.0";
             client.DefaultRequestHeaders.UserAgent.ParseAdd($"EpsonAM5000Monitor/{agentVersion}");
 
-            var isGitHub = TryParseGitHubRepository(updateUrl, out var owner, out var repo);
-            var update = isGitHub
-                ? await GetGitHubUpdateAsync(client, owner, repo, updateToken, _lifetimeCts.Token)
-                : await GetDriveUpdateAsync(client, updateUrl, _lifetimeCts.Token);
+            if (!TryParseGitHubRepository(updateUrl, out var owner, out var repo))
+                throw new InvalidDataException(AppText.Pick(
+                    "Մուտքագրեք վավեր HTTPS GitHub ռեպոյի հղում (օր.՝ https://github.com/RoyalArm001/softprint)։",
+                    "Enter a valid HTTPS GitHub repository URL (e.g. https://github.com/RoyalArm001/softprint)."));
+            var update = await GetGitHubUpdateAsync(client, owner, repo, updateToken, _lifetimeCts.Token);
 
             var utcCompleted = DateTime.UtcNow;
             if (!update.IsNewer)
@@ -1083,9 +1084,8 @@ internal sealed class MainForm : Form
                 return;
             }
 
-            using var response = update.IsGitHub
-                ? await GetGitHubDownloadResponseAsync(client, update.DownloadUrl, updateToken, update.UseGitHubAssetAuth, _lifetimeCts.Token)
-                : await GetDriveDownloadResponseAsync(client, update.DownloadUrl, _lifetimeCts.Token);
+            using var response = await GetGitHubDownloadResponseAsync(
+                client, update.DownloadUrl, updateToken, update.UseGitHubAssetAuth, _lifetimeCts.Token);
             response.EnsureSuccessStatusCode();
             if (response.RequestMessage?.RequestUri is { } finalUri && !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(AppText.Pick("Թարմացման հղումը պետք է օգտագործի HTTPS։", "Update URL must use HTTPS."));
@@ -1204,10 +1204,9 @@ internal sealed class MainForm : Form
         return peSig[0] == (byte)'P' && peSig[1] == (byte)'E' && peSig[2] == 0 && peSig[3] == 0;
     }
 
-    private static bool IsLegacyDriveFileLink(string value) =>
+    private static bool IsGoogleDriveUrl(string value) =>
         Uri.TryCreate(value, UriKind.Absolute, out var uri)
-        && uri.Host.EndsWith("drive.google.com", StringComparison.OrdinalIgnoreCase)
-        && uri.AbsolutePath.Contains("/file/d/", StringComparison.OrdinalIgnoreCase);
+        && uri.Host.EndsWith("drive.google.com", StringComparison.OrdinalIgnoreCase);
 
     private static bool TryParseGitHubRepository(string value, out string owner, out string repo)
     {
@@ -1303,7 +1302,6 @@ internal sealed class MainForm : Form
             expectedHash,
             publishedVersion,
             installedVersion,
-            IsGitHub: true,
             UseGitHubAssetAuth: useAssetAuth);
     }
 
@@ -1390,195 +1388,6 @@ internal sealed class MainForm : Form
 
         return (Convert.FromHexString(manifest.Sha256!), NormalizeVersion(publishedVersion));
     }
-
-    private static async Task<UpdateInfo> GetDriveUpdateAsync(HttpClient client, string parentLink, CancellationToken token)
-    {
-        var parentFolderId = GetDriveFolderId(parentLink);
-        var rootEntries = await GetDriveFolderEntriesAsync(client, parentFolderId, token);
-        var infoFolder = FindDriveEntry(rootEntries, "info")
-            ?? throw new InvalidDataException("The shared Drive folder must contain an 'info' folder.");
-        var newFolder = FindDriveEntry(rootEntries, "new")
-            ?? throw new InvalidDataException("The shared Drive folder must contain a 'new' folder.");
-
-        var infoEntries = await GetDriveFolderEntriesAsync(client, infoFolder.Id, token);
-        var manifestFile = FindDriveEntry(infoEntries, "version.json")
-            ?? throw new InvalidDataException("Upload info/version.json to the shared Drive folder.");
-        var manifestText = await DownloadDriveTextAsync(client, manifestFile.Id, token);
-        var (expectedHash, publishedVersion) = ParseAndValidateManifest(manifestText);
-        var installedVersion = GetInstalledVersion();
-
-        var downloadUrl = "";
-        if (publishedVersion.CompareTo(installedVersion) > 0)
-        {
-            var newEntries = await GetDriveFolderEntriesAsync(client, newFolder.Id, token);
-            var executableFile = FindDriveEntry(newEntries, "EpsonAM5000Monitor.exe")
-                ?? throw new InvalidDataException("Upload EpsonAM5000Monitor.exe to the shared Drive 'new' folder.");
-            downloadUrl = DriveDownloadUrl(executableFile.Id);
-        }
-
-        return new UpdateInfo(downloadUrl, expectedHash, publishedVersion, installedVersion, IsGitHub: false, UseGitHubAssetAuth: false);
-    }
-
-    private static string GetDriveFolderId(string value)
-    {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
-            || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-            || !uri.Host.EndsWith("drive.google.com", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Enter an HTTPS Google Drive folder link.");
-        var match = System.Text.RegularExpressions.Regex.Match(uri.AbsoluteUri, @"(?:/drive/folders/|[?&]id=)([A-Za-z0-9_-]+)");
-        if (!match.Success) throw new InvalidDataException("The update link must point to the shared parent folder containing 'info' and 'new'.");
-        return match.Groups[1].Value;
-    }
-
-    private static async Task<List<DriveEntry>> GetDriveFolderEntriesAsync(HttpClient client, string folderId, CancellationToken token)
-    {
-        var url = $"https://drive.google.com/embeddedfolderview?id={Uri.EscapeDataString(folderId)}#list";
-        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
-        EnsureDriveGoogleResponse(response);
-        response.EnsureSuccessStatusCode();
-        var html = await response.Content.ReadAsStringAsync(token);
-        const string anchorPattern = "(?is)<a\\b[^>]*href=[\"'](?<href>[^\"']+)[\"'][^>]*>(?<body>.*?)</a>";
-        var entries = new List<DriveEntry>();
-        foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(html, anchorPattern))
-        {
-            var href = WebUtility.HtmlDecode(match.Groups["href"].Value);
-            var body = System.Text.RegularExpressions.Regex.Replace(match.Groups["body"].Value, "<[^>]+>", " ");
-            var name = WebUtility.HtmlDecode(body).Replace('\u00a0', ' ').Trim();
-            if (string.IsNullOrWhiteSpace(name)) continue;
-            var idMatch = System.Text.RegularExpressions.Regex.Match(href, @"(?:/folders/|/file/d/|[?&]id=)([A-Za-z0-9_-]+)");
-            if (idMatch.Success) entries.Add(new DriveEntry(name, idMatch.Groups[1].Value));
-        }
-        return entries;
-    }
-
-    private static DriveEntry? FindDriveEntry(IEnumerable<DriveEntry> entries, string name) =>
-        entries.FirstOrDefault(entry => string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase));
-
-    private static async Task<string> DownloadDriveTextAsync(HttpClient client, string fileId, CancellationToken token)
-    {
-        using var response = await client.GetAsync(DriveDownloadUrl(fileId), HttpCompletionOption.ResponseContentRead, token);
-        EnsureDriveGoogleResponse(response);
-        response.EnsureSuccessStatusCode();
-        var text = await response.Content.ReadAsStringAsync(token);
-        if (text.TrimStart().StartsWith("<", StringComparison.Ordinal))
-            throw new InvalidDataException("Google Drive did not return version.json. Check that the file is shared for link access.");
-        return text;
-    }
-
-    private static async Task<HttpResponseMessage> GetDriveDownloadResponseAsync(
-        HttpClient client, string downloadUrl, CancellationToken token)
-    {
-        HttpResponseMessage? initialResponse = await client.GetAsync(
-            downloadUrl, HttpCompletionOption.ResponseHeadersRead, token);
-        try
-        {
-            EnsureDriveGoogleResponse(initialResponse);
-            initialResponse.EnsureSuccessStatusCode();
-            if (!string.Equals(initialResponse.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase))
-            {
-                var binaryResponse = initialResponse;
-                initialResponse = null;
-                return binaryResponse;
-            }
-
-            var html = await initialResponse.Content.ReadAsStringAsync(token);
-            if (!html.Contains("Virus scan warning", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Google Drive returned an HTML page instead of the update EXE.");
-
-            var formMatch = System.Text.RegularExpressions.Regex.Match(
-                html, "(?is)<form\\b[^>]*>");
-            var actionMatch = System.Text.RegularExpressions.Regex.Match(
-                formMatch.Value, "(?i)\\baction\\s*=\\s*([\"'])(?<value>.*?)\\1");
-            if (!formMatch.Success || !actionMatch.Success)
-                throw new InvalidDataException("Google Drive's virus-scan confirmation page could not be read.");
-
-            var formValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (System.Text.RegularExpressions.Match inputMatch in
-                     System.Text.RegularExpressions.Regex.Matches(html, "(?is)<input\\b[^>]*>"))
-            {
-                var inputTag = inputMatch.Value;
-                var name = GetHtmlAttribute(inputTag, "name");
-                var value = GetHtmlAttribute(inputTag, "value");
-                if (!string.IsNullOrWhiteSpace(name) && value is not null)
-                    formValues[name] = value;
-            }
-
-            if (!formValues.TryGetValue("id", out var fileId)
-                || !formValues.TryGetValue("export", out var export)
-                || !formValues.TryGetValue("confirm", out var confirm)
-                || !formValues.TryGetValue("uuid", out var uuid))
-                throw new InvalidDataException("Google Drive's virus-scan confirmation did not include the required download details.");
-
-            var finalUri = new Uri(initialResponse.RequestMessage!.RequestUri!,
-                WebUtility.HtmlDecode(actionMatch.Groups["value"].Value));
-            EnsureTrustedGoogleHost(finalUri);
-            var query = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["id"] = fileId,
-                ["export"] = export,
-                ["confirm"] = confirm,
-                ["uuid"] = uuid
-            };
-            var builder = new UriBuilder(finalUri)
-            {
-                Query = string.Join("&", query.Select(item =>
-                    $"{Uri.EscapeDataString(item.Key)}={Uri.EscapeDataString(item.Value)}"))
-            };
-
-            initialResponse.Dispose();
-            initialResponse = null;
-            var confirmedResponse = await client.GetAsync(
-                builder.Uri, HttpCompletionOption.ResponseHeadersRead, token);
-            try
-            {
-                EnsureDriveGoogleResponse(confirmedResponse);
-                confirmedResponse.EnsureSuccessStatusCode();
-                if (string.Equals(confirmedResponse.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Google Drive still returned a confirmation page instead of the update EXE.");
-                return confirmedResponse;
-            }
-            catch
-            {
-                confirmedResponse.Dispose();
-                throw;
-            }
-        }
-        catch
-        {
-            initialResponse?.Dispose();
-            throw;
-        }
-    }
-
-    private static string? GetHtmlAttribute(string tag, string attributeName)
-    {
-        var escapedName = System.Text.RegularExpressions.Regex.Escape(attributeName);
-        var match = System.Text.RegularExpressions.Regex.Match(tag,
-            $"(?i)\\b{escapedName}\\s*=\\s*([\"'])(?<value>.*?)\\1");
-        return match.Success ? WebUtility.HtmlDecode(match.Groups["value"].Value) : null;
-    }
-
-    private static string DriveDownloadUrl(string fileId) =>
-        $"https://drive.google.com/uc?export=download&confirm=t&id={Uri.EscapeDataString(fileId)}";
-
-    private static void EnsureDriveGoogleResponse(HttpResponseMessage response)
-    {
-        if (response.RequestMessage?.RequestUri is not { } finalUri
-            || !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-            || !IsTrustedGoogleHost(finalUri.Host))
-            throw new InvalidDataException("The Google Drive response did not use HTTPS from Google.");
-    }
-
-    private static void EnsureTrustedGoogleHost(Uri uri)
-    {
-        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-            || !IsTrustedGoogleHost(uri.Host))
-            throw new InvalidDataException("Google Drive's download link did not use HTTPS from Google.");
-    }
-
-    private static bool IsTrustedGoogleHost(string host) =>
-        string.Equals(host, "google.com", StringComparison.OrdinalIgnoreCase)
-        || host.EndsWith(".google.com", StringComparison.OrdinalIgnoreCase);
 
     private async Task TrySendDailyEmailAsync(DateTime now)
     {
@@ -1673,14 +1482,11 @@ internal sealed class MainForm : Form
         }
     }
 
-    private sealed record DriveEntry(string Name, string Id);
-
     private sealed record UpdateInfo(
         string DownloadUrl,
         byte[] ExpectedHash,
         Version PublishedVersion,
         Version InstalledVersion,
-        bool IsGitHub,
         bool UseGitHubAssetAuth)
     {
         public bool IsNewer => PublishedVersion.CompareTo(InstalledVersion) > 0;
