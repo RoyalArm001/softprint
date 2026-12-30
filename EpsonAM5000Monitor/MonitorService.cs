@@ -145,13 +145,20 @@ internal sealed class MonitorService : IDisposable
     public static class PrinterTypes
     {
         public const string EpsonAmSeries = "EpsonAmSeries";
+        public const string EpsonEcoTank = "EpsonEcoTank";
         public const string SnmpGeneric = "SnmpGeneric";
         public const string IppOnly = "IppOnly";
         public const string WindowsQueueOnly = "WindowsQueueOnly";
     }
 
+    public static bool IsEpsonSeries(string? printerType) =>
+        string.IsNullOrWhiteSpace(printerType)
+        || string.Equals(printerType, PrinterTypes.EpsonAmSeries, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(printerType, PrinterTypes.EpsonEcoTank, StringComparison.OrdinalIgnoreCase);
+
     public static string FormatPrinterType(string? printerType) => printerType switch
     {
+        PrinterTypes.EpsonEcoTank => AppText.Pick("Epson EcoTank (L6580 / ET-5880)", "Epson EcoTank (L6580 / ET-5880)"),
         PrinterTypes.SnmpGeneric => AppText.Pick("Ունիվերսալ ցանցային (SNMP)", "Universal Network (SNMP)"),
         PrinterTypes.IppOnly => AppText.Pick("Ունիվերսալ IPP / AirPrint", "Universal IPP / AirPrint"),
         PrinterTypes.WindowsQueueOnly => AppText.Pick("USB / Windows հերթ", "USB / Windows queue"),
@@ -485,8 +492,12 @@ internal sealed class MonitorService : IDisposable
     {
         lock (_dailyReportLock)
         {
-            var savedRows = ReadReportRows().Where(row => row.Date == day).ToList();
-            var allRows = ReadReportRows().Where(row => row.Date != day).ToList();
+            var existingAll = ReadReportRows();
+            var savedRows = existingAll.Where(row => row.Date == day).ToList();
+            var allRows = existingAll.Where(row => row.Date != day).ToList();
+            var localPrinterNames = printers.Select(p => p.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // Preserve rows belonging to remote printers (e.g., pulled from Google Sheets for another site/PC).
+            allRows.AddRange(savedRows.Where(row => !localPrinterNames.Contains(row.Printer.Trim())));
             foreach (var printer in printers)
             {
                 var oldPrinterRows = savedRows.Where(row => row.Printer.Equals(printer.Name, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -558,8 +569,26 @@ internal sealed class MonitorService : IDisposable
             throw new InvalidDataException(AppText.Pick(
                 "Նախ ավելացրեք տպիչը Կարգավորումներ էջում։",
                 "Add a printer in Settings first."));
-        var selectedPrinter = configs.FirstOrDefault(p => Path.GetFileName(path).Contains(p.QueueMatch, StringComparison.OrdinalIgnoreCase)) ?? configs[0];
-        return ParseJobHistoryLines(File.ReadLines(path, Encoding.UTF8), selectedPrinter);
+        var fileName = Path.GetFileName(path);
+        var selectedPrinter = configs.FirstOrDefault(p =>
+                !string.IsNullOrWhiteSpace(p.QueueMatch) && fileName.Contains(p.QueueMatch, StringComparison.OrdinalIgnoreCase))
+            ?? configs.FirstOrDefault(p =>
+                !string.IsNullOrWhiteSpace(p.Name) && fileName.Contains(p.Name, StringComparison.OrdinalIgnoreCase))
+            ?? configs[0];
+        var lines = File.ReadLines(path, Encoding.UTF8).ToList();
+        var deviceLine = lines.Take(15)
+            .Select(ParseCsv)
+            .FirstOrDefault(f => f.Count >= 2 && f[0].Trim().Equals("Device Name", StringComparison.OrdinalIgnoreCase));
+        if (deviceLine is not null)
+        {
+            var dev = deviceLine[1].Trim();
+            var byDevice = configs.FirstOrDefault(p =>
+                (!string.IsNullOrWhiteSpace(p.QueueMatch) && dev.Contains(p.QueueMatch, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(p.Name) && p.Name.Contains(dev, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(p.Name) && dev.Contains(p.Name, StringComparison.OrdinalIgnoreCase)));
+            if (byDevice is not null) selectedPrinter = byDevice;
+        }
+        return ParseJobHistoryLines(lines, selectedPrinter);
     }
 
     private List<JobHistoryEntry> ParseJobHistoryLines(IEnumerable<string> lines, PrinterConfig selectedPrinter)
@@ -605,7 +634,7 @@ internal sealed class MonitorService : IDisposable
             var source = Field("From");
             var user = source.Contains('\\') ? source[(source.LastIndexOf('\\') + 1)..].Trim() : source.Trim();
             var result = Field("Result");
-            var key = CreateJobHistoryKey(deviceName, receipt, jobDate, type);
+            var key = CreateJobHistoryKey(selectedPrinter.Id, deviceName, receipt, jobDate, type);
             records.Add(new JobHistoryEntry
             {
                 Key = key,
@@ -667,7 +696,7 @@ internal sealed class MonitorService : IDisposable
                     var currentTotalPrinted = counters.PrintBw + counters.PrintColor + counters.CopyBw + counters.CopyColor
                                               + counters.OtherPrintBw + counters.OtherPrintColor;
                     // Always read user names (Web Config Job History + IPP) BEFORE calculating and saving reports.
-                    if (string.Equals(printerType, PrinterTypes.EpsonAmSeries, StringComparison.OrdinalIgnoreCase)
+                    if (IsEpsonSeries(printerType)
                         && config.HasWebConfigPassword)
                     {
                         var manualRefresh = refreshWaiters.Count > 0;
@@ -846,30 +875,93 @@ internal sealed class MonitorService : IDisposable
 
     private async Task<PrinterCounters> ReadPrinterCountersAsync(PrinterConfig printer, CancellationToken token)
     {
-        var url = printer.Address.TrimEnd('/') + "/PRESENTATION/ADVANCED/INFO_MENTINFO/TOP";
-        var html = await _http.GetStringAsync(url, token);
-        var labels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var matches = Regex.Matches(html,
-            @"<dt\b[^>]*class\s*=\s*['""][^'""]*\bkey\b[^'""]*['""][^>]*>(.*?)</dt>\s*<dd\b[^>]*class\s*=\s*['""][^'""]*\bvalue\b[^'""]*['""][^>]*>(.*?)</dd>",
-            RegexOptions.IgnoreCase | RegexOptions.Singleline);
-        foreach (Match match in matches)
+        var isEcoTank = string.Equals(printer.PrinterType, PrinterTypes.EpsonEcoTank, StringComparison.OrdinalIgnoreCase);
+        Exception? lastError = null;
+        if (Uri.TryCreate(printer.Address, UriKind.Absolute, out var baseUri)
+            && (baseUri.Scheme == Uri.UriSchemeHttp || baseUri.Scheme == Uri.UriSchemeHttps))
         {
-            var label = WebUtility.HtmlDecode(Regex.Replace(match.Groups[1].Value, "<[^>]+>", ""))
-                .Replace('\u00a0', ' ').Trim().TrimEnd(':').Trim();
-            var value = WebUtility.HtmlDecode(Regex.Replace(match.Groups[2].Value, "<[^>]+>", "")).Replace(" ", "").Trim();
-            if (int.TryParse(value, System.Globalization.NumberStyles.Integer | System.Globalization.NumberStyles.AllowThousands,
-                    System.Globalization.CultureInfo.InvariantCulture, out var number)) labels[label] = number;
+            var altScheme = baseUri.Scheme == Uri.UriSchemeHttps ? Uri.UriSchemeHttp : Uri.UriSchemeHttps;
+            var schemes = new[] { baseUri.Scheme, altScheme };
+            foreach (var scheme in schemes)
+            {
+                try
+                {
+                    var hostBase = new UriBuilder(baseUri) { Scheme = scheme, Port = scheme == baseUri.Scheme ? baseUri.Port : -1 }.Uri;
+                    var url = new Uri(hostBase, "/PRESENTATION/ADVANCED/INFO_MENTINFO/TOP");
+                    var html = await _http.GetStringAsync(url, token);
+                    var labels = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    var matches = Regex.Matches(html,
+                        @"<dt\b[^>]*class\s*=\s*['""][^'""]*\bkey\b[^'""]*['""][^>]*>(.*?)</dt>\s*<dd\b[^>]*class\s*=\s*['""][^'""]*\bvalue\b[^'""]*['""][^>]*>(.*?)</dd>",
+                        RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                    foreach (Match match in matches)
+                    {
+                        var label = WebUtility.HtmlDecode(Regex.Replace(match.Groups[1].Value, "<[^>]+>", ""))
+                            .Replace('\u00a0', ' ').Trim().TrimEnd(':').Trim();
+                        var value = WebUtility.HtmlDecode(Regex.Replace(match.Groups[2].Value, "<[^>]+>", "")).Replace(" ", "").Trim();
+                        if (int.TryParse(value, System.Globalization.NumberStyles.Integer | System.Globalization.NumberStyles.AllowThousands,
+                                System.Globalization.CultureInfo.InvariantCulture, out var number)) labels[label] = number;
+                    }
+
+                    int? TryAny(params string[] keys)
+                    {
+                        foreach (var k in keys)
+                            if (labels.TryGetValue(k, out var val)) return val;
+                        return null;
+                    }
+
+                    if (!isEcoTank)
+                    {
+                        int Need(string label) => labels.TryGetValue(label, out var value)
+                            ? value : throw new InvalidDataException(AppText.Pick($"Չգտնվեց հաշվիչը՝ {label}", $"Counter not found: {label}"));
+                        return new PrinterCounters(
+                            Need("B&W Print from Computer or Mobile Device"),
+                            Need("Color Print from Computer or Mobile Device"),
+                            Need("B&W Copy"),
+                            Need("Color Copy"),
+                            Need("B&W Print from Memory Device or Other Functions"),
+                            Need("Color Print from Memory Device or Other Functions"),
+                            Need("B&W Scan"), Need("Color Scan"));
+                    }
+
+                    var bwPrint = TryAny("B&W Print from Computer or Mobile Device", "B&W Print", "Monochrome Pages", "B&W Pages");
+                    var colPrint = TryAny("Color Print from Computer or Mobile Device", "Color Print", "Color Pages");
+                    var totalPages = TryAny("Total Number of Pages", "Total Pages", "Total Print");
+                    if (bwPrint is not null || colPrint is not null || totalPages is not null)
+                    {
+                        return new PrinterCounters(
+                            bwPrint ?? totalPages ?? 0,
+                            colPrint ?? 0,
+                            TryAny("B&W Copy") ?? 0,
+                            TryAny("Color Copy") ?? 0,
+                            TryAny("B&W Print from Memory Device or Other Functions") ?? 0,
+                            TryAny("Color Print from Memory Device or Other Functions") ?? 0,
+                            TryAny("B&W Scan") ?? 0,
+                            TryAny("Color Scan") ?? 0);
+                    }
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                }
+            }
         }
-        int Need(string label) => labels.TryGetValue(label, out var value)
-            ? value : throw new InvalidDataException(AppText.Pick($"Չգտնվեց հաշվիչը՝ {label}", $"Counter not found: {label}"));
-        return new PrinterCounters(
-            Need("B&W Print from Computer or Mobile Device"),
-            Need("Color Print from Computer or Mobile Device"),
-            Need("B&W Copy"),
-            Need("Color Copy"),
-            Need("B&W Print from Memory Device or Other Functions"),
-            Need("Color Print from Memory Device or Other Functions"),
-            Need("B&W Scan"), Need("Color Scan"));
+
+        // EcoTank (L6580) fallback: read universal SNMPv2c Printer-MIB total page counter when Web Config lacks AM-C keys.
+        if (isEcoTank)
+        {
+            var host = Uri.TryCreate(printer.Address, UriKind.Absolute, out var uri) ? uri.Host : printer.Address;
+            var snmpTotal = await SnmpLiteClient.ReadTotalPageCountAsync(host, printer.SnmpCommunity, token);
+            if (snmpTotal is not null)
+                return new PrinterCounters(snmpTotal.Value, 0, 0, 0, 0, 0, 0, 0);
+        }
+
+        throw lastError ?? new InvalidDataException(AppText.Pick(
+            "Տպիչից հաշվիչը չկարդացվեց։ Ստուգեք IP հասցեն կամ SNMP կարգավորումները։",
+            "Could not read counters from the printer. Check the IP address or SNMP settings."));
     }
 
     private static (long Cursor, bool Ready) TryGetLatestPrintEventId()
@@ -937,16 +1029,168 @@ internal sealed class MonitorService : IDisposable
     {
         lock (_dailyReportLock)
         {
-            var history = ReadReportRows().Where(row => row.Date != day).ToList();
-            history.AddRange(BuildCurrentRows(day, printers));
-            var temp = _reportPath + ".tmp";
-            using (var writer = new StreamWriter(temp, false, new UTF8Encoding(true)))
-            {
-                writer.WriteLine("Date,Printer,User,Printed pages,Scanned pages,Total pages");
-                foreach (var row in history.OrderBy(r => r.Date).ThenBy(r => r.Printer).ThenBy(r => r.User)) WriteCsvRow(writer, row);
-            }
-            File.Move(temp, _reportPath, true);
+            var existingAll = ReadReportRows();
+            var localPrinterNames = printers.Select(p => p.Name.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            // Preserve ALL rows from other days AND rows for remote printers synced from other PCs/Google Sheets.
+            var history = existingAll
+                .Where(row => row.Date != day || !localPrinterNames.Contains(row.Printer.Trim()))
+                .ToList();
+            var existingLocalRows = existingAll
+                .Where(row => row.Date == day && localPrinterNames.Contains(row.Printer.Trim()))
+                .ToList();
+
+            var freshLocalRows = BuildCurrentRows(day, printers);
+            history.AddRange(MergeDayPrinterGroups(existingLocalRows, freshLocalRows));
+            WriteReportRowsAtomic(history);
         }
+    }
+
+    public int MergeSyncedDailyRows(IReadOnlyList<DailyReportEntry> remoteEntries)
+    {
+        if (remoteEntries.Count == 0) return 0;
+        var validRemote = remoteEntries
+            .Where(e => Regex.IsMatch(e.Date?.Trim() ?? "", @"^\d{4}-\d{2}-\d{2}$")
+                        && !string.IsNullOrWhiteSpace(e.Printer)
+                        && !string.IsNullOrWhiteSpace(e.User))
+            .Select(e => new ReportRow(
+                e.Date.Trim(),
+                e.Printer.Trim(),
+                e.User.Trim(),
+                Math.Max(0, e.PrintedPages),
+                Math.Max(0, e.ScannedPages)))
+            .ToList();
+        if (validRemote.Count == 0) return 0;
+
+        int changedCount;
+        lock (_dailyReportLock)
+        {
+            var localRows = ReadReportRows();
+            var merged = MergeDayPrinterGroups(localRows, validRemote);
+            var localMap = localRows
+                .GroupBy(r => (r.Date.Trim(), r.Printer.Trim().ToUpperInvariant(), r.User.Trim().ToUpperInvariant()))
+                .ToDictionary(g => g.Key, g => (Printed: g.Sum(x => x.Printed), Scanned: g.Sum(x => x.Scanned)));
+            var mergedMap = merged
+                .GroupBy(r => (r.Date.Trim(), r.Printer.Trim().ToUpperInvariant(), r.User.Trim().ToUpperInvariant()))
+                .ToDictionary(g => g.Key, g => (Printed: g.Sum(x => x.Printed), Scanned: g.Sum(x => x.Scanned)));
+
+            changedCount = 0;
+            foreach (var (key, val) in mergedMap)
+            {
+                if (!localMap.TryGetValue(key, out var oldVal) || oldVal.Printed != val.Printed || oldVal.Scanned != val.Scanned)
+                    changedCount++;
+            }
+            if (mergedMap.Count != localMap.Count && changedCount == 0)
+                changedCount = Math.Abs(mergedMap.Count - localMap.Count);
+
+            if (changedCount > 0)
+                WriteReportRowsAtomic(merged);
+        }
+
+        if (changedCount > 0)
+        {
+            GenerateMonthlyReports();
+            PublishSavedCurrentReport();
+        }
+        return changedCount;
+    }
+
+    private void WriteReportRowsAtomic(IEnumerable<ReportRow> rows)
+    {
+        var temp = _reportPath + ".tmp";
+        using (var writer = new StreamWriter(temp, false, new UTF8Encoding(true)))
+        {
+            writer.WriteLine("Date,Printer,User,Printed pages,Scanned pages,Total pages");
+            foreach (var row in rows
+                         .OrderBy(r => r.Date, StringComparer.Ordinal)
+                         .ThenBy(r => r.Printer, StringComparer.OrdinalIgnoreCase)
+                         .ThenBy(r => r.User, StringComparer.OrdinalIgnoreCase))
+                WriteCsvRow(writer, row);
+        }
+        File.Move(temp, _reportPath, true);
+    }
+
+    private static bool IsScanUserLabel(string user) =>
+        string.Equals(user.Trim(), AppText.CanonicalScanUser, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(user.Trim(), "Scan (user not listed in Job History)", StringComparison.OrdinalIgnoreCase);
+
+    private static List<ReportRow> MergeDayPrinterGroups(IEnumerable<ReportRow> first, IEnumerable<ReportRow> second)
+    {
+        var firstList = first.ToList();
+        var secondList = second.ToList();
+        var groups = firstList.Concat(secondList)
+            .Select(r => (Date: r.Date.Trim(), Printer: r.Printer.Trim()))
+            .Distinct(new DatePrinterTupleComparer())
+            .OrderBy(k => k.Date, StringComparer.Ordinal)
+            .ThenBy(k => k.Printer, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var output = new List<ReportRow>();
+        foreach (var key in groups)
+        {
+            var aRows = firstList.Where(r => r.Date.Trim() == key.Date && r.Printer.Trim().Equals(key.Printer, StringComparison.OrdinalIgnoreCase)).ToList();
+            var bRows = secondList.Where(r => r.Date.Trim() == key.Date && r.Printer.Trim().Equals(key.Printer, StringComparison.OrdinalIgnoreCase)).ToList();
+
+            var knownUsers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var aTotalPrinted = 0;
+            var bTotalPrinted = 0;
+            var aScan = 0;
+            var bScan = 0;
+
+            void Accumulate(List<ReportRow> rows, ref int totalPrinted, ref int scanTotal)
+            {
+                foreach (var r in rows)
+                {
+                    totalPrinted += Math.Max(0, r.Printed);
+                    var user = r.User.Trim();
+                    if (IsScanUserLabel(user))
+                    {
+                        scanTotal += Math.Max(0, r.Scanned);
+                    }
+                    else if (AppText.IsUnknownUser(user))
+                    {
+                        if (r.Scanned > 0) scanTotal += r.Scanned;
+                    }
+                    else
+                    {
+                        knownUsers[user] = Math.Max(knownUsers.GetValueOrDefault(user), Math.Max(0, r.Printed));
+                        if (r.Scanned > 0) scanTotal += r.Scanned;
+                    }
+                }
+            }
+
+            Accumulate(aRows, ref aTotalPrinted, ref aScan);
+            Accumulate(bRows, ref bTotalPrinted, ref bScan);
+
+            var knownSum = knownUsers.Values.Sum();
+            var targetPrinted = Math.Max(Math.Max(aTotalPrinted, bTotalPrinted), knownSum);
+            var unknownPrinted = Math.Max(0, targetPrinted - knownSum);
+            var mergedScan = Math.Max(aScan, bScan);
+
+            foreach (var (user, pages) in knownUsers.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+                if (pages > 0) output.Add(new ReportRow(key.Date, key.Printer, user, pages, 0));
+
+            if (unknownPrinted > 0)
+                output.Add(new ReportRow(key.Date, key.Printer, AppText.CanonicalUnknownUser, unknownPrinted, 0));
+
+            if (mergedScan > 0)
+                output.Add(new ReportRow(key.Date, key.Printer, AppText.CanonicalScanUser, 0, mergedScan));
+
+            if (knownUsers.Values.All(v => v == 0) && unknownPrinted == 0 && mergedScan == 0)
+                output.Add(new ReportRow(key.Date, key.Printer, AppText.CanonicalUnknownUser, 0, 0));
+        }
+
+        return output;
+    }
+
+    private sealed class DatePrinterTupleComparer : IEqualityComparer<(string Date, string Printer)>
+    {
+        public bool Equals((string Date, string Printer) x, (string Date, string Printer) y) =>
+            string.Equals(x.Date, y.Date, StringComparison.Ordinal)
+            && string.Equals(x.Printer, y.Printer, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string Date, string Printer) obj) =>
+            HashCode.Combine(obj.Date, StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Printer));
     }
 
     private List<ReportRow> BuildCurrentRows(string day, IReadOnlyList<PrinterConfig> printers)
@@ -1140,7 +1384,7 @@ internal sealed class MonitorService : IDisposable
                 if (string.IsNullOrWhiteSpace(entry.ReceiptNo)) continue;
                 if (string.IsNullOrWhiteSpace(entry.Source))
                     entry.Source = entry.DeviceName.Equals("IPP", StringComparison.OrdinalIgnoreCase) ? "IPP" : "CSV";
-                entry.Key = CreateJobHistoryKey(entry.DeviceName, entry.ReceiptNo, entry.JobDate, entry.Type);
+                entry.Key = CreateJobHistoryKey(entry.PrinterId, entry.DeviceName, entry.ReceiptNo, entry.JobDate, entry.Type);
                 _jobHistory[entry.Key] = entry;
             }
         }
@@ -1154,8 +1398,8 @@ internal sealed class MonitorService : IDisposable
         File.Move(temp, _jobHistoryPath, true);
     }
 
-    private static string CreateJobHistoryKey(string device, string receipt, DateTime jobDate, string type) =>
-        $"{device}|{receipt}|{jobDate:yyyyMMddHHmmssfffffff}|{type}";
+    private static string CreateJobHistoryKey(string printerId, string device, string receipt, DateTime jobDate, string type) =>
+        $"{printerId}|{device}|{receipt}|{jobDate:yyyyMMddHHmmssfffffff}|{type}";
 
     private async Task<int> ImportIppJobsAsync(PrinterConfig config, IReadOnlyList<PrinterConfig> allConfigs, CancellationToken cancellationToken)
     {
@@ -1168,7 +1412,7 @@ internal sealed class MonitorService : IDisposable
         {
             foreach (var job in ippJobs)
             {
-                var key = CreateJobHistoryKey("IPP", job.UniqueId, job.CompletedAt, "Other Devices");
+                var key = CreateJobHistoryKey(config.Id, "IPP", job.UniqueId, job.CompletedAt, "Other Devices");
                 if (_jobHistory.ContainsKey(key)) continue;
                 var duplicateUid = _jobHistory.Values.Any(existing =>
                     existing.PrinterId.Equals(config.Id, StringComparison.OrdinalIgnoreCase)
@@ -1543,7 +1787,7 @@ internal sealed class MonitorService : IDisposable
             try
             {
                 // 1. Epson Product Status (exact Printer Status, Scanner Status, BK/Y/M/C/Maintenance Box, paper cassettes)
-                if (string.Equals(type, PrinterTypes.EpsonAmSeries, StringComparison.OrdinalIgnoreCase))
+                if (IsEpsonSeries(type))
                 {
                     var epson = await EpsonProductStatusClient.FetchAsync(_http, config.Address, cancellationToken);
                     if (epson is not null)
@@ -1585,7 +1829,7 @@ internal sealed class MonitorService : IDisposable
                 }
 
                 // 4. Last fallback: try Epson Product Status even if printer type was set to generic
-                if (!string.Equals(type, PrinterTypes.EpsonAmSeries, StringComparison.OrdinalIgnoreCase))
+                if (!IsEpsonSeries(type))
                 {
                     var epsonFallback = await EpsonProductStatusClient.FetchAsync(_http, config.Address, cancellationToken);
                     if (epsonFallback is not null)

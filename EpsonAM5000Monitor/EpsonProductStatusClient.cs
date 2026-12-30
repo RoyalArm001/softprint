@@ -36,32 +36,40 @@ internal static class EpsonProductStatusClient
             || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
             return null;
 
+        var schemes = new List<string> { baseUri.Scheme };
+        var altScheme = baseUri.Scheme == Uri.UriSchemeHttps ? Uri.UriSchemeHttp : Uri.UriSchemeHttps;
+        schemes.Add(altScheme);
+
         var candidates = new[]
         {
             "/PRESENTATION/ADVANCED/INFO_PRTINFO/TOP",
             "/PRESENTATION/HTML/TOP/PRTINFO.HTML"
         };
 
-        foreach (var path in candidates)
+        foreach (var scheme in schemes)
         {
-            try
+            var hostBase = new UriBuilder(baseUri) { Scheme = scheme, Port = scheme == baseUri.Scheme ? baseUri.Port : -1 }.Uri;
+            foreach (var path in candidates)
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(TimeSpan.FromSeconds(8));
-                var url = new Uri(baseUri, path);
-                using var resp = await http.GetAsync(url, timeout.Token);
-                if (!resp.IsSuccessStatusCode) continue;
-                var html = await resp.Content.ReadAsStringAsync(timeout.Token);
-                var parsed = ParseHtml(html);
-                if (parsed is not null) return parsed;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch
-            {
-                // Try fallback endpoint.
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(7));
+                    var url = new Uri(hostBase, path);
+                    using var resp = await http.GetAsync(url, timeout.Token);
+                    if (!resp.IsSuccessStatusCode) continue;
+                    var html = await resp.Content.ReadAsStringAsync(timeout.Token);
+                    var parsed = ParseHtml(html);
+                    if (parsed is not null) return parsed;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Try fallback endpoint/scheme.
+                }
             }
         }
 
@@ -88,6 +96,28 @@ internal static class EpsonProductStatusClient
 
         if (string.IsNullOrWhiteSpace(printerStatus) && string.IsNullOrWhiteSpace(scannerStatus) && tanks.Count == 0)
             return null;
+
+        // Provide known Epson EcoTank L6580/ET-5880 supply codes when firmware omits part codes in HTML.
+        if (model.Contains("L6580", StringComparison.OrdinalIgnoreCase)
+            || model.Contains("ET-5880", StringComparison.OrdinalIgnoreCase)
+            || model.Contains("L6570", StringComparison.OrdinalIgnoreCase)
+            || model.Contains("L6550", StringComparison.OrdinalIgnoreCase))
+        {
+            tanks = tanks.Select(t => string.IsNullOrWhiteSpace(t.PartCode)
+                ? t with
+                {
+                    PartCode = t.Code switch
+                    {
+                        "BK" => "112 BK",
+                        "C" => "112 C",
+                        "M" => "112 M",
+                        "Y" => "112 Y",
+                        "MB" => "C9345",
+                        _ => t.PartCode
+                    }
+                }
+                : t).ToList();
+        }
 
         return new ProductStatusResult(model, printerStatus, scannerStatus, otherStatus, tanks, paperTrays);
     }

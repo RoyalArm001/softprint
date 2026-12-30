@@ -52,6 +52,7 @@ internal sealed class MainForm : Form
     private readonly List<string> _printerTypeKeys =
     [
         MonitorService.PrinterTypes.EpsonAmSeries,
+        MonitorService.PrinterTypes.EpsonEcoTank,
         MonitorService.PrinterTypes.SnmpGeneric,
         MonitorService.PrinterTypes.IppOnly,
         MonitorService.PrinterTypes.WindowsQueueOnly
@@ -122,10 +123,13 @@ internal sealed class MainForm : Form
     private string _lastUpdateCheckUtc = "";
     private DateTime _nextAutoUpdateCheckUtc = DateTime.MinValue;
     private bool _updateInProgress;
+    private TabControl? _mainTabs;
+    private bool _settingsUnlocked;
     private bool _sheetsSyncInProgress;
     private bool _sheetsDirty = true;
     private string _lastSheetsFingerprint = "";
     private DateTime _nextSheetsSyncUtc = DateTime.MinValue;
+    private DateTime _nextSheetsPullUtc = DateTime.UtcNow.AddSeconds(20);
     private bool _scheduleTickRunning;
     private bool _printerProbeRunning;
 
@@ -244,12 +248,25 @@ internal sealed class MainForm : Form
             Margin = Padding.Empty,
             Font = new Font("Segoe UI", 10)
         };
+        _mainTabs = tabs;
         tabs.TabPages.Add(BuildDailyReportPage());
         tabs.TabPages.Add(BuildReportPage());
         var suppliesPage = BuildSuppliesPage();
         tabs.TabPages.Add(suppliesPage);
         var settingsPage = BuildSettingsPage(savedSettings.Language);
         tabs.TabPages.Add(settingsPage);
+        tabs.Selecting += (_, e) =>
+        {
+            if (ReferenceEquals(e.TabPage, settingsPage) && !_settingsUnlocked)
+            {
+                if (!SettingsPinDialog.Prompt(this))
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                _settingsUnlocked = true;
+            }
+        };
         tabs.SelectedIndexChanged += async (_, _) =>
         {
             if (ReferenceEquals(tabs.SelectedTab, settingsPage))
@@ -258,7 +275,10 @@ internal sealed class MainForm : Form
                 await RefreshPrinterConnectionStatusesAsync();
             }
             else
+            {
+                _settingsUnlocked = false;
                 StopPrinterConnectionChecks();
+            }
 
             if (ReferenceEquals(tabs.SelectedTab, suppliesPage)
                 && DateTime.UtcNow - _lastSuppliesCheckUtc > TimeSpan.FromSeconds(60))
@@ -1104,8 +1124,8 @@ internal sealed class MainForm : Form
         sheetsBody.Controls.Add(sheetsGrid);
 
         BindText(_sheetsSyncStatus,
-            "Ավտոմատ կառուցում է Overview, Daily Report, Monthly Report, Printers և ամսվա էջերը (YYYY-MM)։ Սկզբում Excel ֆայլը պահեք որպես Google Sheets։",
-            "Automatically builds Overview, Daily Report, Monthly Report, Printers, and YYYY-MM tabs. Convert Excel files to Google Sheets first.");
+            "Երկկողմանի սինխրոնացում (առանց գումարման՝ ըստ ամսաթվի, տպիչի և օգտվողի)։ Կառուցում է Overview, By Printer, Daily Report, Monthly Report, Printers և YYYY-MM էջերը, ինչպես նաև պակաս օրերը հետ է լրացնում լոկալ։",
+            "Two-way non-summing sync keyed by (date, printer, user). Builds Overview, By Printer, Daily Report, Monthly Report, Printers, and YYYY-MM tabs, and backfills missing days locally.");
         _sheetsSyncStatus.AutoSize = true;
         _sheetsSyncStatus.Dock = DockStyle.Top;
         _sheetsSyncStatus.Margin = new Padding(0, 4, 0, 0);
@@ -1150,7 +1170,14 @@ internal sealed class MainForm : Form
         StyleActionButton(_selfDeleteButton, minWidth: 230);
         _selfDeleteButton.Margin = new Padding(0, 0, 12, 8);
         _selfDeleteButton.Click += (_, _) => ConfirmStopAndSelfDelete();
-        controlButtons.Controls.AddRange([_stopExitButton, _selfDeleteButton]);
+        var lockSettingsBtn = BindText(new Button { Margin = new Padding(0, 0, 12, 8) }, "🔒 Կողպել Settings-ը", "🔒 Lock Settings");
+        StyleActionButton(lockSettingsBtn, minWidth: 190);
+        lockSettingsBtn.Click += (_, _) =>
+        {
+            _settingsUnlocked = false;
+            if (_mainTabs is not null) _mainTabs.SelectedIndex = 0;
+        };
+        controlButtons.Controls.AddRange([lockSettingsBtn, _stopExitButton, _selfDeleteButton]);
         controlBody.Controls.Add(controlButtons);
         controlBody.Controls.Add(BindText(new Label
         {
@@ -1218,8 +1245,8 @@ internal sealed class MainForm : Form
     private void UpdatePrinterTypeFieldsVisibility()
     {
         var type = SelectedPrinterTypeKey();
-        var isEpson = type == MonitorService.PrinterTypes.EpsonAmSeries;
-        var isSnmp = type == MonitorService.PrinterTypes.SnmpGeneric;
+        var isEpson = MonitorService.IsEpsonSeries(type);
+        var isSnmp = type == MonitorService.PrinterTypes.SnmpGeneric || type == MonitorService.PrinterTypes.EpsonEcoTank;
         var isWindowsOnly = type == MonitorService.PrinterTypes.WindowsQueueOnly;
         if (_printerAddressFieldHost is not null) _printerAddressFieldHost.Visible = !isWindowsOnly;
         if (_printerSnmpFieldHost is not null) _printerSnmpFieldHost.Visible = isSnmp || isEpson;
@@ -1994,10 +2021,86 @@ internal sealed class MainForm : Form
 
     private async Task TrySyncGoogleSheetsAsync()
     {
-        if (!_sheetsSyncEnabled.Checked || _sheetsSyncInProgress || !_sheetsDirty) return;
-        if (DateTime.UtcNow < _nextSheetsSyncUtc) return;
+        if (!_sheetsSyncEnabled.Checked || _sheetsSyncInProgress) return;
         if (string.IsNullOrWhiteSpace(_sheetsWebAppUrl.Text) || string.IsNullOrWhiteSpace(_sheetsSecret.Text)) return;
-        await RunGoogleSheetsSyncAsync(force: false, showDialogs: false);
+        var nowUtc = DateTime.UtcNow;
+        if (_sheetsDirty && nowUtc >= _nextSheetsSyncUtc)
+        {
+            await RunGoogleSheetsSyncAsync(force: false, showDialogs: false);
+        }
+        else if (nowUtc >= _nextSheetsPullUtc)
+        {
+            await RunGoogleSheetsPullAsync();
+        }
+    }
+
+    private List<GoogleSheetsSyncClient.PrinterPayload> BuildSheetsPrinterPayload() =>
+        _monitor.GetPrinters()
+            .Select(p =>
+            {
+                _printerConnectionStates.TryGetValue(p.Id, out var conn);
+                return new GoogleSheetsSyncClient.PrinterPayload(
+                    p.Name,
+                    p.Address,
+                    p.QueueMatch,
+                    string.IsNullOrWhiteSpace(p.PrinterType) ? MonitorService.PrinterTypes.EpsonAmSeries : p.PrinterType,
+                    Environment.MachineName,
+                    p.HasWebConfigPassword,
+                    conn?.IsOnline,
+                    conn?.Format() ?? AppText.Pick("Չի ստուգվել", "Not checked"));
+            })
+            .ToList();
+
+    private async Task RunGoogleSheetsPullAsync()
+    {
+        if (_sheetsSyncInProgress) return;
+        _sheetsSyncInProgress = true;
+        try
+        {
+            var result = await GoogleSheetsSyncClient.PullOnlyAsync(
+                _sheetsWebAppUrl.Text.Trim(),
+                _sheetsSecret.Text.Trim(),
+                _lifetimeCts.Token);
+            if (IsDisposed || Disposing) return;
+
+            if (result.Success && result.ProtocolVersion >= 2)
+            {
+                var pulledChanges = _monitor.MergeSyncedDailyRows(result.MergedDaily);
+                var updatedDaily = _monitor.GetAllDailyReportEntries();
+                var updatedMonthly = _monitor.GetMonthlyReportItems();
+                var printers = BuildSheetsPrinterPayload();
+                if (pulledChanges > 0)
+                {
+                    RefreshDailyReport();
+                    RefreshMonthlyReport();
+                    _sheetsSyncStatus.Text = AppText.Pick(
+                        $"Google Sheets-ից ստացվեց {pulledChanges} նոր/թարմացված գրառում ({DateTime.Now:HH:mm:ss})։",
+                        $"Pulled {pulledChanges} new/updated rows from Google Sheets ({DateTime.Now:HH:mm:ss}).");
+                    _sheetsSyncStatus.ForeColor = Color.ForestGreen;
+                }
+                _lastSheetsFingerprint = GoogleSheetsSyncClient.ComputeFingerprint(updatedDaily, updatedMonthly, printers);
+                _sheetsDirty = false;
+                _nextSheetsPullUtc = DateTime.UtcNow + TimeSpan.FromMinutes(3);
+            }
+            else if (!result.Success)
+            {
+                _nextSheetsPullUtc = DateTime.UtcNow + TimeSpan.FromMinutes(5);
+            }
+            else
+            {
+                // Legacy v1 Apps Script does not support pull yet.
+                _nextSheetsPullUtc = DateTime.UtcNow + TimeSpan.FromMinutes(15);
+            }
+        }
+        catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested) { }
+        catch
+        {
+            _nextSheetsPullUtc = DateTime.UtcNow + TimeSpan.FromMinutes(5);
+        }
+        finally
+        {
+            _sheetsSyncInProgress = false;
+        }
     }
 
     private async Task RunGoogleSheetsSyncAsync(bool force, bool showDialogs)
@@ -2009,19 +2112,7 @@ internal sealed class MainForm : Form
         {
             var daily = _monitor.GetAllDailyReportEntries();
             var monthly = _monitor.GetMonthlyReportItems();
-            var printers = _monitor.GetPrinters()
-                .Select(p =>
-                {
-                    _printerConnectionStates.TryGetValue(p.Id, out var conn);
-                    return new GoogleSheetsSyncClient.PrinterPayload(
-                        p.Name,
-                        p.Address,
-                        p.QueueMatch,
-                        p.HasWebConfigPassword,
-                        conn?.IsOnline,
-                        conn?.Format() ?? AppText.Pick("Չի ստուգվել", "Not checked"));
-                })
-                .ToList();
+            var printers = BuildSheetsPrinterPayload();
 
             var fingerprint = GoogleSheetsSyncClient.ComputeFingerprint(daily, monthly, printers);
             if (!force && string.Equals(fingerprint, _lastSheetsFingerprint, StringComparison.Ordinal))
@@ -2031,11 +2122,11 @@ internal sealed class MainForm : Form
                 return;
             }
 
-            _sheetsSyncStatus.Text = AppText.Pick("Սինխրոնացնում եմ Google Sheets-ի հետ…", "Syncing with Google Sheets…");
+            _sheetsSyncStatus.Text = AppText.Pick("Սինխրոնացնում եմ Google Sheets-ի հետ (push + pull)…", "Syncing with Google Sheets (push + pull)…");
             _sheetsSyncStatus.ForeColor = Color.DarkGoldenrod;
 
             var appVersion = FileVersionInfo.GetVersionInfo(Application.ExecutablePath).FileVersion ?? "1.0";
-            var result = await GoogleSheetsSyncClient.PushAsync(
+            var result = await GoogleSheetsSyncClient.SyncTwoWayAsync(
                 _sheetsWebAppUrl.Text.Trim(),
                 _sheetsSecret.Text.Trim(),
                 appVersion,
@@ -2047,14 +2138,36 @@ internal sealed class MainForm : Form
 
             if (result.Success)
             {
-                _lastSheetsFingerprint = fingerprint;
+                var pulledChanges = 0;
+                if (result.ProtocolVersion >= 2 && result.MergedDaily.Count > 0)
+                {
+                    pulledChanges = _monitor.MergeSyncedDailyRows(result.MergedDaily);
+                    if (pulledChanges > 0)
+                    {
+                        RefreshDailyReport();
+                        RefreshMonthlyReport();
+                    }
+                    var postDaily = _monitor.GetAllDailyReportEntries();
+                    var postMonthly = _monitor.GetMonthlyReportItems();
+                    _lastSheetsFingerprint = GoogleSheetsSyncClient.ComputeFingerprint(postDaily, postMonthly, printers);
+                }
+                else
+                {
+                    _lastSheetsFingerprint = fingerprint;
+                }
+
                 _sheetsDirty = false;
                 _nextSheetsSyncUtc = DateTime.UtcNow + TimeSpan.FromSeconds(60);
-                _sheetsSyncStatus.Text = $"{result.Message} ({DateTime.Now:HH:mm:ss})";
-                _sheetsSyncStatus.ForeColor = Color.ForestGreen;
-                _status.Text = result.Message;
+                _nextSheetsPullUtc = DateTime.UtcNow + TimeSpan.FromMinutes(3);
+
+                var extra = pulledChanges > 0
+                    ? AppText.Pick($" • Լոկալ լրացվեց {pulledChanges} տող", $" • Backfilled {pulledChanges} local rows")
+                    : "";
+                _sheetsSyncStatus.Text = $"{result.Message}{extra} ({DateTime.Now:HH:mm:ss})";
+                _sheetsSyncStatus.ForeColor = result.ProtocolVersion >= 2 ? Color.ForestGreen : Color.DarkGoldenrod;
+                _status.Text = _sheetsSyncStatus.Text;
                 if (showDialogs)
-                    MessageBox.Show(this, result.Message, AppText.Pick("Google Sheets թարմացվեց", "Google Sheets synced"),
+                    MessageBox.Show(this, result.Message + extra, AppText.Pick("Google Sheets թարմացվեց", "Google Sheets synced"),
                         MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             else
@@ -2934,7 +3047,7 @@ internal sealed class MainForm : Form
                 ? currentState
                 : null;
             var status = state?.Format() ?? AppText.Pick("Ստուգում եմ…", "Checking…");
-            var webLoginText = string.Equals(printer.PrinterType, MonitorService.PrinterTypes.EpsonAmSeries, StringComparison.OrdinalIgnoreCase)
+            var webLoginText = MonitorService.IsEpsonSeries(printer.PrinterType)
                 ? (printer.HasWebConfigPassword ? AppText.Pick("Միացված է", "Configured") : AppText.Pick("Չկա", "Not set"))
                 : "—";
             var addrText = string.IsNullOrWhiteSpace(printer.Address) ? "USB / Local" : printer.Address;
@@ -3060,7 +3173,7 @@ internal sealed class MainForm : Form
         {
             string? targetPrinterId;
             var selectedType = SelectedPrinterTypeKey();
-            var isEpson = selectedType == MonitorService.PrinterTypes.EpsonAmSeries;
+            var isEpson = MonitorService.IsEpsonSeries(selectedType);
             var hasNewPassword = isEpson && !string.IsNullOrWhiteSpace(_printerWebPassword.Text);
             if (_editingPrinterId is null)
             {
@@ -3598,6 +3711,9 @@ internal sealed class MainForm : Form
         if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
+            _settingsUnlocked = false;
+            if (_mainTabs is not null && _mainTabs.SelectedIndex == 3)
+                _mainTabs.SelectedIndex = 0;
             Hide();
             _tray.ShowBalloonTip(1500,
                 AppText.Pick("Տպիչների հաշվետվություն", "Printer Monitor"),

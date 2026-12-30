@@ -198,8 +198,14 @@ internal static class PrinterDiscoveryService
         var lower = $"{rawModel} {matchedWin?.Name}".ToLowerInvariant();
 
         string detectedType;
-        if (lower.Contains("am-c") || lower.Contains("am-m") || lower.Contains("workforce enterprise")
-            || (lower.Contains("epson") && await LooksLikeEpsonAmWebConfigAsync(ip, http, cancellationToken)))
+        if (lower.Contains("l6580") || lower.Contains("l6570") || lower.Contains("l6550")
+            || lower.Contains("et-5880") || lower.Contains("et-5850") || lower.Contains("et-5800")
+            || lower.Contains("ecotank"))
+        {
+            detectedType = MonitorService.PrinterTypes.EpsonEcoTank;
+        }
+        else if (lower.Contains("am-c") || lower.Contains("am-m") || lower.Contains("workforce enterprise")
+                 || (lower.Contains("epson") && await LooksLikeEpsonAmWebConfigAsync(ip, http, cancellationToken)))
         {
             detectedType = MonitorService.PrinterTypes.EpsonAmSeries;
         }
@@ -216,7 +222,7 @@ internal static class PrinterDiscoveryService
             detectedType = MonitorService.PrinterTypes.SnmpGeneric;
         }
 
-        var scheme = detectedType == MonitorService.PrinterTypes.EpsonAmSeries ? "https" : "http";
+        var scheme = MonitorService.IsEpsonSeries(detectedType) ? "https" : "http";
         var address = $"{scheme}://{ip}";
         var queueMatch = matchedWin?.Name ?? SuggestQueueMatch(friendlyName);
         var already = existingAddresses.Contains(ip)
