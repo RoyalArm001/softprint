@@ -67,7 +67,7 @@ internal sealed class MainForm : Form
     private readonly Icon _appIcon = AppLogo.CreateAppIcon();
     private readonly System.Windows.Forms.Timer _showReportTimer = new();
     private readonly System.Windows.Forms.Timer _printerConnectionTimer = new() { Interval = 3000 };
-    private readonly Dictionary<string, string> _printerConnectionStates = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PrinterConnectionState> _printerConnectionStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly bool _startHidden;
     private RegisteredWaitHandle? _showWindowWait;
     private RegisteredWaitHandle? _stopAppWait;
@@ -81,6 +81,7 @@ internal sealed class MainForm : Form
     private bool _emailSending;
     private bool _emailLoginVerified;
     private bool _emailLoginChecking;
+    private string _emailLoginState = "unchecked";
     private int _emailLoginGeneration;
     private string _lastEmailReportDate = "";
     private DateTime _lastEmailAttemptAt = DateTime.MinValue;
@@ -650,10 +651,10 @@ internal sealed class MainForm : Form
         var checkEmailLogin = BindText(new Button { Location = new Point(266, 673), Size = new Size(215, 36) }, "Ստուգել email մուտքը", "Check email login");
         checkEmailLogin.Click += async (_, _) => await VerifyEmailLoginAsync(showResult: true);
         page.Controls.Add(checkEmailLogin);
-        BindText(_emailLoginStatus, "SMTP մուտքը դեռ ստուգված չէ։ Սեղմեք «Ստուգել email մուտքը»։", "SMTP login has not been checked. Click Check email login.");
         _emailLoginStatus.SetBounds(495, 678, 440, 26);
         _emailLoginStatus.ForeColor = Color.DarkGoldenrod;
         _emailLoginStatus.AutoEllipsis = true;
+        _languageBindings.Add(UpdateEmailLoginStatusLabel);
         page.Controls.Add(_emailLoginStatus);
         foreach (var field in new[] { _smtpHost, _smtpUser, _smtpPassword })
             field.TextChanged += (_, _) => ResetEmailLoginVerification();
@@ -733,8 +734,39 @@ internal sealed class MainForm : Form
     {
         _emailLoginGeneration++;
         _emailLoginVerified = false;
-        _emailLoginStatus.Text = AppText.Pick("SMTP տվյալները փոխվել են․ կրկին ստուգեք մուտքը։", "SMTP settings changed. Click Check email login again.");
-        _emailLoginStatus.ForeColor = Color.DarkGoldenrod;
+        _emailLoginState = "changed";
+        UpdateEmailLoginStatusLabel();
+    }
+
+    private void UpdateEmailLoginStatusLabel()
+    {
+        switch (_emailLoginState)
+        {
+            case "missing":
+                _emailLoginStatus.Text = AppText.Pick("Լրացրեք SMTP սերվերը, email մուտքանունը և App Password-ը։", "Enter the SMTP server, email login, and App Password.");
+                _emailLoginStatus.ForeColor = Color.Firebrick;
+                break;
+            case "checking":
+                _emailLoginStatus.Text = AppText.Pick("Ստուգում եմ SMTP մուտքը…", "Checking SMTP login…");
+                _emailLoginStatus.ForeColor = Color.DarkGoldenrod;
+                break;
+            case "ok":
+                _emailLoginStatus.Text = AppText.Pick("Email մուտքը OK է։ Նամակները կարող են ուղարկվել։", "Email login OK. Reports can now be sent.");
+                _emailLoginStatus.ForeColor = Color.ForestGreen;
+                break;
+            case "failed":
+                _emailLoginStatus.Text = AppText.Pick("Email մուտքը չհաստատվեց։", "Email login failed.");
+                _emailLoginStatus.ForeColor = Color.Firebrick;
+                break;
+            case "changed":
+                _emailLoginStatus.Text = AppText.Pick("SMTP տվյալները փոխվել են․ կրկին ստուգեք մուտքը։", "SMTP settings changed. Click Check email login again.");
+                _emailLoginStatus.ForeColor = Color.DarkGoldenrod;
+                break;
+            default:
+                _emailLoginStatus.Text = AppText.Pick("SMTP մուտքը դեռ ստուգված չէ։ Սեղմեք «Ստուգել email մուտքը»։", "SMTP login has not been checked. Click Check email login.");
+                _emailLoginStatus.ForeColor = Color.DarkGoldenrod;
+                break;
+        }
     }
 
     private async Task<bool> VerifyEmailLoginAsync(bool showResult)
@@ -743,10 +775,9 @@ internal sealed class MainForm : Form
         if (string.IsNullOrWhiteSpace(_smtpHost.Text) || string.IsNullOrWhiteSpace(_smtpUser.Text)
             || string.IsNullOrWhiteSpace(_smtpPassword.Text))
         {
-            var message = AppText.Pick("Լրացրեք SMTP սերվերը, email մուտքանունը և App Password-ը։", "Enter the SMTP server, email login, and App Password.");
-            _emailLoginStatus.Text = message;
-            _emailLoginStatus.ForeColor = Color.Firebrick;
-            if (showResult) MessageBox.Show(this, message, AppText.Pick("Մուտքի ստուգում", "Email login check"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            _emailLoginState = "missing";
+            UpdateEmailLoginStatusLabel();
+            if (showResult) MessageBox.Show(this, _emailLoginStatus.Text, AppText.Pick("Մուտքի ստուգում", "Email login check"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
 
@@ -756,18 +787,17 @@ internal sealed class MainForm : Form
         var port = (int)_smtpPort.Value;
         var username = _smtpUser.Text.Trim();
         var password = NormalizeAppPassword(_smtpPassword.Text);
-        _emailLoginStatus.Text = AppText.Pick("Ստուգում եմ SMTP մուտքը…", "Checking SMTP login…");
-        _emailLoginStatus.ForeColor = Color.DarkGoldenrod;
+        _emailLoginState = "checking";
+        UpdateEmailLoginStatusLabel();
         try
         {
             await SmtpLoginVerifier.VerifyAsync(host, port, username, password, _lifetimeCts.Token);
             if (IsDisposed || Disposing) return false;
             if (generation != _emailLoginGeneration) return false;
             _emailLoginVerified = true;
-            var ok = AppText.Pick("Email մուտքը OK է։ Նամակները կարող են ուղարկվել։", "Email login OK. Reports can now be sent.");
-            _emailLoginStatus.Text = ok;
-            _emailLoginStatus.ForeColor = Color.ForestGreen;
-            if (showResult) MessageBox.Show(this, ok, AppText.Pick("Մուտքը հաստատվեց", "Login verified"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            _emailLoginState = "ok";
+            UpdateEmailLoginStatusLabel();
+            if (showResult) MessageBox.Show(this, _emailLoginStatus.Text, AppText.Pick("Մուտքը հաստատվեց", "Login verified"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             return true;
         }
         catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
@@ -780,12 +810,12 @@ internal sealed class MainForm : Form
             if (generation != _emailLoginGeneration) return false;
             _emailLoginVerified = false;
             var error = DescribeEmailError(ex);
-            _emailLoginStatus.Text = AppText.Pick("Email մուտքը չհաստատվեց։", "Email login failed.");
-            _emailLoginStatus.ForeColor = Color.Firebrick;
+            _emailLoginState = "failed";
+            UpdateEmailLoginStatusLabel();
             _status.Text = error;
             if (showResult) MessageBox.Show(this,
                 AppText.Pick($"Մուտքը չհաստատվեց։\n{error}", $"Email login failed.\n{error}"),
-                AppText.Pick("Email մուտքի սխալ", "Email login error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+                AppText.Pick("Էլ․ փոստի մուտքի սխալ", "Email login error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
         }
         finally { _emailLoginChecking = false; }
@@ -807,7 +837,9 @@ internal sealed class MainForm : Form
                 throw new InvalidOperationException(AppText.Pick("Լրացրեք SMTP սերվերը, մուտքանունը, App Password-ը և ստացողի հասցեն։", "Fill in the SMTP server, login, App Password, and recipient."));
             PersistPreferences();
             if (!await VerifyEmailLoginAsync(showResult: false))
-                throw new InvalidOperationException("SMTP login could not be verified. Check the SMTP settings and connection.");
+                throw new InvalidOperationException(AppText.Pick(
+                    "SMTP մուտքը չհաստատվեց։ Ստուգեք կարգավորումներն ու ինտերնետ կապը։",
+                    "SMTP login could not be verified. Check the SMTP settings and connection."));
 
             _emailSending = true;
             var address = _emailRecipient.Text.Trim();
@@ -815,7 +847,7 @@ internal sealed class MainForm : Form
             using var message = new MailMessage
             {
                 From = new MailAddress(_smtpUser.Text.Trim()),
-                Subject = "Printer monitor — test email",
+                Subject = AppText.Pick("Տպիչների մոնիտոր — փորձնական նամակ", "Printer monitor — test email"),
                 Body = AppText.Pick("Փորձնական նամակ․ SMTP կապը հաջողությամբ աշխատում է։", "Test email: SMTP connection is working.")
             };
             message.To.Add(new MailAddress(address));
@@ -1103,7 +1135,9 @@ internal sealed class MainForm : Form
             await using (var downloadedStream = File.OpenRead(stagedFile))
                 downloadedHash = await SHA256.HashDataAsync(downloadedStream, _lifetimeCts.Token);
             if (!CryptographicOperations.FixedTimeEquals(downloadedHash, update.ExpectedHash))
-                throw new InvalidDataException("The downloaded EXE does not match the SHA-256 value in version.json.");
+                throw new InvalidDataException(AppText.Pick(
+                    "Ներբեռնված EXE ֆայլը չի համընկնում version.json-ի SHA-256 հեշի հետ։",
+                    "The downloaded EXE does not match the SHA-256 value in version.json."));
             byte[] runningHash;
             await using (var runningStream = new FileStream(runningFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 runningHash = await SHA256.HashDataAsync(runningStream, _lifetimeCts.Token);
@@ -1135,7 +1169,9 @@ internal sealed class MainForm : Form
             var installedVersion = NormalizeVersion(rawInstalledVersion);
             var downloadedVersion = NormalizeVersion(rawDownloadedVersion);
             if (!downloadedVersion.Equals(update.PublishedVersion))
-                throw new InvalidDataException("The EXE's File Version does not match version.json.");
+                throw new InvalidDataException(AppText.Pick(
+                    "EXE ֆայլի File Version-ը չի համընկնում version.json-ի հետ։",
+                    "The EXE's File Version does not match version.json."));
 
             var versionOrder = downloadedVersion.CompareTo(installedVersion);
             if (versionOrder <= 0)
@@ -1283,12 +1319,18 @@ internal sealed class MainForm : Form
             var releaseJson = await releaseResponse.Content.ReadAsStringAsync(cancellationToken);
             using var doc = JsonDocument.Parse(releaseJson);
             if (!doc.RootElement.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
-                throw new InvalidDataException("GitHub Release does not contain any assets.");
+                throw new InvalidDataException(AppText.Pick(
+                    "GitHub Release-ը չի պարունակում ֆայլեր (assets)։",
+                    "GitHub Release does not contain any assets."));
 
             var manifestAssetUrl = FindGitHubAssetUrl(assets, "version.json")
-                ?? throw new InvalidDataException("Upload version.json to the latest GitHub Release.");
+                ?? throw new InvalidDataException(AppText.Pick(
+                    "Վերջին GitHub Release-ում բեռնեք version.json ֆայլը։",
+                    "Upload version.json to the latest GitHub Release."));
             exeUrl = FindGitHubAssetUrl(assets, "EpsonAM5000Monitor.exe")
-                ?? throw new InvalidDataException("Upload EpsonAM5000Monitor.exe to the latest GitHub Release.");
+                ?? throw new InvalidDataException(AppText.Pick(
+                    "Վերջին GitHub Release-ում բեռնեք EpsonAM5000Monitor.exe ֆայլը։",
+                    "Upload EpsonAM5000Monitor.exe to the latest GitHub Release."));
 
             using var manifestResponse = await GetGitHubDownloadResponseAsync(client, manifestAssetUrl, token, useAssetAuth: true, cancellationToken);
             manifestResponse.EnsureSuccessStatusCode();
@@ -1329,7 +1371,9 @@ internal sealed class MainForm : Form
         if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri)
             || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
             || !IsTrustedGitHubHost(uri.Host))
-            throw new InvalidDataException("GitHub download link did not use HTTPS from GitHub.");
+            throw new InvalidDataException(AppText.Pick(
+                "GitHub ներբեռնման հղումը HTTPS չէ կամ վստահելի GitHub դոմենից չէ։",
+                "GitHub download link did not use HTTPS from GitHub."));
 
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Accept.ParseAdd("application/octet-stream");
@@ -1354,7 +1398,9 @@ internal sealed class MainForm : Form
         if (response.RequestMessage?.RequestUri is not { } finalUri
             || !string.Equals(finalUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
             || !IsTrustedGitHubHost(finalUri.Host))
-            throw new InvalidDataException("The GitHub response did not use HTTPS from GitHub.");
+            throw new InvalidDataException(AppText.Pick(
+                "GitHub պատասխանը HTTPS չէ կամ վստահելի GitHub դոմենից չէ։",
+                "The GitHub response did not use HTTPS from GitHub."));
     }
 
     private static bool IsTrustedGitHubHost(string host) =>
@@ -1368,7 +1414,9 @@ internal sealed class MainForm : Form
     {
         var installedVersionText = FileVersionInfo.GetVersionInfo(Application.ExecutablePath).FileVersion;
         if (!Version.TryParse(installedVersionText, out var installedVersion))
-            throw new InvalidDataException("Could not read the installed application's version metadata.");
+            throw new InvalidDataException(AppText.Pick(
+                "Տեղադրված ծրագրի տարբերակի տվյալները կարդալ չհաջողվեց։",
+                "Could not read the installed application's version metadata."));
         return NormalizeVersion(installedVersion);
     }
 
@@ -1376,15 +1424,21 @@ internal sealed class MainForm : Form
     {
         var manifest = JsonSerializer.Deserialize<UpdateManifest>(manifestText.TrimStart('\uFEFF'),
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
-            ?? throw new InvalidDataException("The update manifest is empty or invalid.");
+            ?? throw new InvalidDataException(AppText.Pick(
+                "Թարմացման version.json ֆայլը դատարկ է կամ վնասված։",
+                "The update manifest is empty or invalid."));
 
         if (manifest.SchemaVersion != 1
             || !string.Equals(manifest.Product, "EpsonAM5000Monitor", StringComparison.Ordinal)
             || !string.Equals(manifest.FileName, "EpsonAM5000Monitor.exe", StringComparison.OrdinalIgnoreCase)
             || !System.Text.RegularExpressions.Regex.IsMatch(manifest.Sha256 ?? "", "\\A[0-9a-fA-F]{64}\\z"))
-            throw new InvalidDataException("version.json must contain schemaVersion 1, product EpsonAM5000Monitor, fileName EpsonAM5000Monitor.exe, and a SHA-256 hash.");
+            throw new InvalidDataException(AppText.Pick(
+                "version.json-ը պետք է պարունակի schemaVersion 1, product EpsonAM5000Monitor, fileName EpsonAM5000Monitor.exe և SHA-256 հեշ։",
+                "version.json must contain schemaVersion 1, product EpsonAM5000Monitor, fileName EpsonAM5000Monitor.exe, and a SHA-256 hash."));
         if (!Version.TryParse(manifest.Version, out var publishedVersion))
-            throw new InvalidDataException("version.json contains an invalid version number.");
+            throw new InvalidDataException(AppText.Pick(
+                "version.json-ում տարբերակի համարը սխալ է։",
+                "version.json contains an invalid version number."));
 
         return (Convert.FromHexString(manifest.Sha256!), NormalizeVersion(publishedVersion));
     }
@@ -1480,6 +1534,18 @@ internal sealed class MainForm : Form
             _emailSending = false;
             try { if (File.Exists(attachmentPath)) File.Delete(attachmentPath); } catch { }
         }
+    }
+
+    private sealed record PrinterConnectionState(bool IsOnline, string Kind, long LatencyMs = 0)
+    {
+        public string Format() => Kind switch
+        {
+            "online" => AppText.Pick($"Օնլայն · {LatencyMs} մվ", $"Online · {LatencyMs} ms"),
+            "invalid" => AppText.Pick("Օֆլայն · սխալ հասցե", "Offline · invalid address"),
+            "timeout" => AppText.Pick("Օֆլայն · ժամանակը լրացավ", "Offline · timeout"),
+            "refused" => AppText.Pick("Օֆլայն · կապը մերժվեց", "Offline · refused"),
+            _ => AppText.Pick("Օֆլայն", "Offline")
+        };
     }
 
     private sealed record UpdateInfo(
@@ -1800,14 +1866,15 @@ internal sealed class MainForm : Form
         _printerGrid.Rows.Clear();
         foreach (var printer in printers)
         {
-            var status = _printerConnectionStates.TryGetValue(printer.Id, out var currentStatus)
-                ? currentStatus
-                : "Checking...";
+            var state = _printerConnectionStates.TryGetValue(printer.Id, out var currentState)
+                ? currentState
+                : null;
+            var status = state?.Format() ?? AppText.Pick("Ստուգում եմ…", "Checking…");
             var webLoginText = printer.HasWebConfigPassword
                 ? AppText.Pick("Միացված է", "Configured")
                 : AppText.Pick("Չկա", "Not set");
             var index = _printerGrid.Rows.Add(printer.Id, printer.Name, printer.Address, printer.QueueMatch, webLoginText, status);
-            ApplyPrinterConnectionStyle(_printerGrid.Rows[index].Cells["connection"], status);
+            ApplyPrinterConnectionStyle(_printerGrid.Rows[index].Cells["connection"], state);
         }
         if (_editingPrinterId is not null)
             foreach (DataGridViewRow row in _printerGrid.Rows)
@@ -1829,17 +1896,17 @@ internal sealed class MainForm : Form
         try
         {
             var results = await Task.WhenAll(printers.Select(async printer =>
-                (printer.Id, Status: await ProbePrinterConnectionAsync(printer.Address, probeCts.Token))));
+                (printer.Id, State: await ProbePrinterConnectionAsync(printer.Address, probeCts.Token))));
             if (probeCts.IsCancellationRequested || IsDisposed || Disposing) return;
 
-            foreach (var (id, status) in results)
+            foreach (var (id, state) in results)
             {
-                _printerConnectionStates[id] = status;
+                _printerConnectionStates[id] = state;
                 foreach (DataGridViewRow row in _printerGrid.Rows)
                 {
                     if (!string.Equals(Convert.ToString(row.Cells["id"].Value), id, StringComparison.OrdinalIgnoreCase)) continue;
-                    row.Cells["connection"].Value = status;
-                    ApplyPrinterConnectionStyle(row.Cells["connection"], status);
+                    row.Cells["connection"].Value = state.Format();
+                    ApplyPrinterConnectionStyle(row.Cells["connection"], state);
                     break;
                 }
             }
@@ -1856,11 +1923,11 @@ internal sealed class MainForm : Form
         }
     }
 
-    private static async Task<string> ProbePrinterConnectionAsync(string address, CancellationToken cancellationToken)
+    private static async Task<PrinterConnectionState> ProbePrinterConnectionAsync(string address, CancellationToken cancellationToken)
     {
         var normalized = address.Contains("://", StringComparison.Ordinal) ? address : "https://" + address;
         if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri) || string.IsNullOrWhiteSpace(uri.Host))
-            return "Offline · invalid address";
+            return new PrinterConnectionState(false, "invalid");
 
         var port = uri.IsDefaultPort
             ? (uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ? 80 : 443)
@@ -1873,19 +1940,19 @@ internal sealed class MainForm : Form
         {
             await client.ConnectAsync(uri.Host, port, timeoutCts.Token);
             stopwatch.Stop();
-            return $"Online · {stopwatch.ElapsedMilliseconds} ms";
+            return new PrinterConnectionState(true, "online", stopwatch.ElapsedMilliseconds);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return "Offline · timeout";
+            return new PrinterConnectionState(false, "timeout");
         }
         catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused)
         {
-            return "Offline · refused";
+            return new PrinterConnectionState(false, "refused");
         }
         catch (SocketException)
         {
-            return "Offline";
+            return new PrinterConnectionState(false, "offline");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1893,17 +1960,17 @@ internal sealed class MainForm : Form
         }
         catch
         {
-            return "Offline";
+            return new PrinterConnectionState(false, "offline");
         }
     }
 
-    private static void ApplyPrinterConnectionStyle(DataGridViewCell cell, string status)
+    private static void ApplyPrinterConnectionStyle(DataGridViewCell cell, PrinterConnectionState? state)
     {
-        cell.Style.ForeColor = status.StartsWith("Online", StringComparison.OrdinalIgnoreCase)
-            ? Color.FromArgb(27, 125, 74)
-            : status.StartsWith("Offline", StringComparison.OrdinalIgnoreCase)
-                ? Color.Firebrick
-                : Color.DimGray;
+        cell.Style.ForeColor = state is null
+            ? Color.DimGray
+            : state.IsOnline
+                ? Color.FromArgb(27, 125, 74)
+                : Color.Firebrick;
     }
 
     private void StopPrinterConnectionChecks()
@@ -2130,8 +2197,8 @@ internal sealed class MainForm : Form
             || string.IsNullOrWhiteSpace(_smtpPassword.Text) || string.IsNullOrWhiteSpace(_emailRecipient.Text))
         {
             MessageBox.Show(this,
-                AppText.Pick("Լրացրեք mail-ի SMTP տվյալները և ստացողի հասցեն Կարգավորումներ բաժնում։", "Enter the SMTP settings and recipient address in Settings first."),
-                AppText.Pick("Լրացրեք mail-ի տվյալները", "Email settings required"),
+                AppText.Pick("Լրացրեք էլ․ փոստի SMTP տվյալները և ստացողի հասցեն Կարգավորումներ բաժնում։", "Enter the SMTP settings and recipient address in Settings first."),
+                AppText.Pick("Լրացրեք էլ․ փոստի տվյալները", "Email settings required"),
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }

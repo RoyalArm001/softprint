@@ -1176,7 +1176,7 @@ internal sealed class MonitorService : IDisposable
                             var unassignedPages = Math.Max(0, counterPages - historyPages);
                             if (unassignedPages > 0)
                                 WriteMonthlyRow(writer, new MonthlySummary(month, printerRows.Key, AppText.CanonicalUnknownUser,
-                                    AppText.Pick("Հաշվիչի տարբերություն", "Counter difference"), 0, 0, 0, unassignedPages, 0));
+                                    "Հաշվիչի տարբերություն", 0, 0, 0, unassignedPages, 0));
                         }
                     }
                     else

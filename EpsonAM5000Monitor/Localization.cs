@@ -39,6 +39,7 @@ internal static class AppText
         "Սկան" or "Scan" => Pick("Սկան", "Scan"),
         "Պատճենում" or "Copy" => Pick("Պատճենում", "Copy"),
         "Պահված փաստաթուղթ" or "Stored document" => Pick("Պահված փաստաթուղթ", "Stored document"),
+        "Հաշվիչի տարբերություն" or "Counter difference" => Pick("Հաշվիչի տարբերություն", "Counter difference"),
         _ => activity
     };
 

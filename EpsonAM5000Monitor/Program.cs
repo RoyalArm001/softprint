@@ -13,6 +13,7 @@ internal static class Program
     {
         var startHidden = args.Any(arg => arg.Equals("--background", StringComparison.OrdinalIgnoreCase));
         ApplicationConfiguration.Initialize();
+        SetSavedLanguage();
 
         if (TryUpdateInstalledCopy(args, startHidden)) return;
 
@@ -50,8 +51,12 @@ internal static class Program
             catch (Exception ex)
             {
                 if (!startHidden)
-                    MessageBox.Show($"The installed copy could not be prepared. The app will run from its current location.\n{ex.Message}",
-                        "Epson Printer Monitor", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(
+                        AppText.Pick(
+                            $"Տեղադրված պատճենը պատրաստել չհաջողվեց։ Ծրագիրը կաշխատի ընթացիկ տեղից։\n{ex.Message}",
+                            $"The installed copy could not be prepared. The app will run from its current location.\n{ex.Message}"),
+                        AppText.Pick("Epson տպիչների մոնիտոր", "Epson Printer Monitor"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
 
             Application.Run(new MainForm(startHidden, showEvent, stopEvent));
@@ -76,8 +81,12 @@ internal static class Program
         catch (Exception ex)
         {
             if (!startHidden)
-                MessageBox.Show($"Could not check for an installed update.\n{ex.Message}",
-                    "Epson Printer Monitor", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(
+                    AppText.Pick(
+                        $"Չհաջողվեց ստուգել տեղադրված տարբերակի թարմացումը։\n{ex.Message}",
+                        $"Could not check for an installed update.\n{ex.Message}"),
+                    AppText.Pick("Epson տպիչների մոնիտոր", "Epson Printer Monitor"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
 
@@ -104,7 +113,6 @@ internal static class Program
             var newVersion = FileVersionInfo.GetVersionInfo(sourcePath).FileVersion;
             if (!startHidden)
             {
-                SetSavedLanguage();
                 var prompt = AppText.Pick(
                     $"Հայտնաբերվել է ծրագրի նոր տարբերակը՝ {newVersion}։ Թարմացնե՞լ տեղադրված {currentVersion} տարբերակը։ Ընթացիկ ծրագիրը կփակվի և կվերագործարկվի թարմացումից հետո։",
                     $"A newer printer monitor version ({newVersion}) is available. Update the installed version ({currentVersion}) now? The current app will close and restart after the update.");
@@ -124,8 +132,12 @@ internal static class Program
         catch (Exception ex)
         {
             if (!startHidden)
-                MessageBox.Show($"The update could not be installed.\n{ex.Message}",
-                    "Printer Monitor Update", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(
+                    AppText.Pick(
+                        $"Թարմացումը տեղադրել չհաջողվեց։\n{ex.Message}",
+                        $"The update could not be installed.\n{ex.Message}"),
+                    AppText.Pick("Ծրագրի թարմացում", "Printer Monitor Update"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
         }
         finally

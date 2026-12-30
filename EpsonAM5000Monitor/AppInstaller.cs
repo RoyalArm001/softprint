@@ -31,7 +31,8 @@ internal static class AppInstaller
 
     public static void InstallUpdateFromSource(string sourcePath, string installedPath)
     {
-        if (!File.Exists(sourcePath)) throw new FileNotFoundException("The new application file was not found.", sourcePath);
+        if (!File.Exists(sourcePath))
+            throw new FileNotFoundException(AppText.Pick("Նոր ծրագրի ֆայլը չգտնվեց։", "The new application file was not found."), sourcePath);
         Directory.CreateDirectory(Path.GetDirectoryName(installedPath)!);
         StopInstalledInstances(installedPath);
         CopyAtomically(sourcePath, installedPath);
@@ -202,7 +203,9 @@ internal static class AppInstaller
                     if (!process.WaitForExit(3000))
                         process.Kill(entireProcessTree: false);
                     if (!process.WaitForExit(5000))
-                        throw new IOException("The previous printer monitor instance did not stop for the update.");
+                        throw new IOException(AppText.Pick(
+                            "Ծրագրի նախորդ օրինակը չկանգնեց թարմացման համար։",
+                            "The previous printer monitor instance did not stop for the update."));
                 }
                 catch (InvalidOperationException) { }
             }
