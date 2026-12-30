@@ -75,7 +75,9 @@ internal sealed class MainForm : Form
     private readonly NumericUpDown _smtpPort = new();
     private readonly TextBox _smtpUser = new();
     private readonly TextBox _smtpPassword = new();
-    private readonly TextBox _emailRecipient = new();
+    private readonly TextBox _emailRecipient1 = new();
+    private readonly TextBox _emailRecipient2 = new();
+    private readonly TextBox _emailRecipient3 = new();
     private readonly TextBox _updateUrl = new();
     private readonly TextBox _updateToken = new();
     private readonly Button _checkUpdateButton = new();
@@ -267,7 +269,7 @@ internal sealed class MainForm : Form
         _smtpPort.Value = Math.Clamp(savedSettings.SmtpPort, 1, 65535);
         _smtpUser.Text = savedSettings.SmtpUser;
         _smtpPassword.Text = UnprotectPassword(savedSettings.ProtectedPassword, out _smtpPasswordLostFromCopy);
-        _emailRecipient.Text = savedSettings.EmailRecipient;
+        SetEmailRecipientFields(savedSettings.EmailRecipient);
         var savedUpdateUrl = savedSettings.UpdateUrl?.Trim() ?? "";
         _updateUrl.Text = string.IsNullOrWhiteSpace(savedUpdateUrl) || IsGoogleDriveUrl(savedUpdateUrl)
             ? DefaultUpdateUrl
@@ -956,7 +958,9 @@ internal sealed class MainForm : Form
         _smtpPort.Value = 587;
         _smtpUser.PlaceholderText = "name@example.com";
         _smtpPassword.UseSystemPasswordChar = true;
-        _emailRecipient.PlaceholderText = "first@example.com, second@example.com, third@example.com";
+        _emailRecipient1.PlaceholderText = "name1@example.com";
+        _emailRecipient2.PlaceholderText = "name2@example.com";
+        _emailRecipient3.PlaceholderText = "name3@example.com";
         _emailSendTime.Format = DateTimePickerFormat.Custom;
         _emailSendTime.CustomFormat = "HH:mm";
         _emailSendTime.ShowUpDown = true;
@@ -964,9 +968,23 @@ internal sealed class MainForm : Form
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Պորտ", "Port"), _smtpPort, 92));
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Էլ․ փոստ / մուտքանուն", "Email / SMTP login"), _smtpUser, 240));
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Գաղտնաբառ / App Password", "Password / App Password"), _smtpPassword, 250));
-        emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ստացողների էլ․ փոստ (մի քանիսը՝ ստորակետով)", "Recipient emails (comma-separated)"), _emailRecipient, 420));
         emailFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ուղարկման ժամ", "Send time"), _emailSendTime, 120));
         emailBody.Controls.Add(emailFields);
+
+        var recipientFields = CreateWrapFlow();
+        recipientFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ստացող 1 (պարտադիր)", "Recipient 1 (required)"), _emailRecipient1, 250));
+        recipientFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ստացող 2 (ըստ ցանկության)", "Recipient 2 (optional)"), _emailRecipient2, 250));
+        recipientFields.Controls.Add(CreateFieldStack(BindText(new Label(), "Ստացող 3 (ըստ ցանկության)", "Recipient 3 (optional)"), _emailRecipient3, 250));
+        emailBody.Controls.Add(recipientFields);
+
+        emailBody.Controls.Add(BindText(new Label
+        {
+            AutoSize = true,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0, 0, 0, 6),
+            ForeColor = Color.FromArgb(42, 74, 112)
+        }, "Լրացրեք 2 կամ 3 հասցե․ բոլոր օրական և ամսական նամակները կուղարկվեն միաժամանակ բոլոր լրացված ստացողներին։",
+           "Fill 2 or 3 addresses: every daily and monthly email is sent simultaneously to all filled recipients."));
 
         emailBody.Controls.Add(BindText(new Label
         {
@@ -1283,7 +1301,7 @@ internal sealed class MainForm : Form
                     SmtpPort = (int)_smtpPort.Value,
                     SmtpUser = _smtpUser.Text.Trim(),
                     SmtpPassword = _smtpPassword.Text,
-                    EmailRecipient = _emailRecipient.Text.Trim(),
+                    EmailRecipient = GetCombinedEmailRecipientsText(),
                     EmailSendTime = _emailSendTime.Value.ToString("HH:mm"),
                     UpdateUrl = _updateUrl.Text.Trim(),
                     GitHubToken = _updateToken.Text.Trim(),
@@ -1330,7 +1348,7 @@ internal sealed class MainForm : Form
             _smtpPort.Value = Math.Clamp(prefs.SmtpPort, 1, 65535);
             _smtpUser.Text = prefs.SmtpUser;
             _smtpPassword.Text = prefs.SmtpPassword;
-            _emailRecipient.Text = prefs.EmailRecipient;
+            SetEmailRecipientFields(prefs.EmailRecipient);
             _emailSendTime.Value = DateTime.Today.Add(ParseClock(prefs.EmailSendTime, "09:00"));
             _updateUrl.Text = string.IsNullOrWhiteSpace(prefs.UpdateUrl) ? DefaultUpdateUrl : prefs.UpdateUrl;
             _updateToken.Text = prefs.GitHubToken;
@@ -1663,8 +1681,8 @@ internal sealed class MainForm : Form
         try
         {
             if (string.IsNullOrWhiteSpace(_smtpHost.Text) || string.IsNullOrWhiteSpace(_smtpUser.Text)
-                || string.IsNullOrWhiteSpace(_smtpPassword.Text) || string.IsNullOrWhiteSpace(_emailRecipient.Text))
-                throw new InvalidOperationException(AppText.Pick("Լրացրեք SMTP սերվերը, մուտքանունը, App Password-ը և ստացողի հասցեն։", "Fill in the SMTP server, login, App Password, and recipient."));
+                || string.IsNullOrWhiteSpace(_smtpPassword.Text) || string.IsNullOrWhiteSpace(GetCombinedEmailRecipientsText()))
+                throw new InvalidOperationException(AppText.Pick("Լրացրեք SMTP սերվերը, մուտքանունը, App Password-ը և առնվազն մեկ ստացողի հասցե։", "Fill in the SMTP server, login, App Password, and at least one recipient."));
             PersistPreferences();
             if (!await VerifyEmailLoginAsync(showResult: false))
                 throw new InvalidOperationException(AppText.Pick(
@@ -1672,7 +1690,7 @@ internal sealed class MainForm : Form
                     "SMTP login could not be verified. Check the SMTP settings and connection."));
 
             _emailSending = true;
-            var recipients = ParseEmailRecipients(_emailRecipient.Text);
+            var recipients = ParseEmailRecipients(GetCombinedEmailRecipientsText());
             var recipientList = string.Join(", ", recipients);
             var appPassword = NormalizeAppPassword(_smtpPassword.Text);
             using var message = new MailMessage
@@ -1709,9 +1727,29 @@ internal sealed class MainForm : Form
 
     private static string NormalizeAppPassword(string password) => new(password.Where(c => !char.IsWhiteSpace(c)).ToArray());
 
+    private void SetEmailRecipientFields(string? raw)
+    {
+        var parts = SplitEmailRecipientTokens(raw ?? "")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        _emailRecipient1.Text = parts.Count > 0 ? parts[0] : "";
+        _emailRecipient2.Text = parts.Count > 1 ? parts[1] : "";
+        _emailRecipient3.Text = parts.Count > 2 ? string.Join(", ", parts.Skip(2)) : "";
+    }
+
+    private string GetCombinedEmailRecipientsText() =>
+        string.Join(", ", new[] { _emailRecipient1.Text, _emailRecipient2.Text, _emailRecipient3.Text }
+            .SelectMany(SplitEmailRecipientTokens)
+            .Distinct(StringComparer.OrdinalIgnoreCase));
+
+    private static List<string> SplitEmailRecipientTokens(string raw) =>
+        raw.Split([',', ';', ' ', '\t', '\r', '\n', '՝'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
+
     private static List<string> ParseEmailRecipients(string raw)
     {
-        var items = raw.Split([',', ';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        var items = SplitEmailRecipientTokens(raw)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         if (items.Count == 0)
@@ -1723,7 +1761,10 @@ internal sealed class MainForm : Form
         {
             try
             {
-                validated.Add(new MailAddress(item).Address);
+                var parsed = new MailAddress(item);
+                if (string.IsNullOrWhiteSpace(parsed.Host) || !parsed.Host.Contains('.'))
+                    throw new FormatException();
+                validated.Add(parsed.Address);
             }
             catch
             {
@@ -1777,7 +1818,7 @@ internal sealed class MainForm : Form
             SmtpPort = (int)_smtpPort.Value,
             SmtpUser = _smtpUser.Text.Trim(),
             ProtectedPassword = ProtectPassword(_smtpPassword.Text),
-            EmailRecipient = _emailRecipient.Text.Trim(),
+            EmailRecipient = GetCombinedEmailRecipientsText(),
             EmailSendTime = _emailSendTime.Value.ToString("HH:mm"),
             LastEmailReportDate = _lastEmailReportDate,
             LastEmailMonthlyReport = _lastEmailMonthlyReport,
@@ -2465,7 +2506,7 @@ internal sealed class MainForm : Form
         _lastEmailAttemptAt = now;
 
         if (string.IsNullOrWhiteSpace(_smtpHost.Text) || string.IsNullOrWhiteSpace(_smtpUser.Text)
-            || string.IsNullOrWhiteSpace(_smtpPassword.Text) || string.IsNullOrWhiteSpace(_emailRecipient.Text))
+            || string.IsNullOrWhiteSpace(_smtpPassword.Text) || string.IsNullOrWhiteSpace(GetCombinedEmailRecipientsText()))
         {
             _status.Text = AppText.Pick(
                 "Օրական էլ․ փոստը միացված է, բայց SMTP մուտքի կամ ստացողի տվյալները լրացված չեն։",
@@ -2493,7 +2534,7 @@ internal sealed class MainForm : Form
                     $"Ամսաթիվ՝ {reportKey}\nՕրվա տպումների և սկանավորումների հաշվետվությունը կցված է CSV ֆայլով։",
                     $"Date: {reportKey}\nThe daily print and scan report is attached as a CSV file.")
             };
-            foreach (var recipient in ParseEmailRecipients(_emailRecipient.Text))
+            foreach (var recipient in ParseEmailRecipients(GetCombinedEmailRecipientsText()))
                 message.To.Add(new MailAddress(recipient));
             message.Attachments.Add(new Attachment(attachmentPath));
             using var client = new SmtpClient(_smtpHost.Text.Trim(), (int)_smtpPort.Value)
@@ -3256,7 +3297,7 @@ internal sealed class MainForm : Form
         _lastMonthlyEmailAttemptAt = now;
 
         if (string.IsNullOrWhiteSpace(_smtpHost.Text) || string.IsNullOrWhiteSpace(_smtpUser.Text)
-            || string.IsNullOrWhiteSpace(_smtpPassword.Text) || string.IsNullOrWhiteSpace(_emailRecipient.Text))
+            || string.IsNullOrWhiteSpace(_smtpPassword.Text) || string.IsNullOrWhiteSpace(GetCombinedEmailRecipientsText()))
         {
             _status.Text = AppText.Pick(
                 "Ամսական էլ․ փոստի ուղարկման համար լրացրեք SMTP մուտքի և ստացողի տվյալները։",
@@ -3285,7 +3326,7 @@ internal sealed class MainForm : Form
         if (!TryGetSelectedReportMonth(out var month)) return;
 
         if (string.IsNullOrWhiteSpace(_smtpHost.Text) || string.IsNullOrWhiteSpace(_smtpUser.Text)
-            || string.IsNullOrWhiteSpace(_smtpPassword.Text) || string.IsNullOrWhiteSpace(_emailRecipient.Text))
+            || string.IsNullOrWhiteSpace(_smtpPassword.Text) || string.IsNullOrWhiteSpace(GetCombinedEmailRecipientsText()))
         {
             MessageBox.Show(this,
                 AppText.Pick("Լրացրեք էլ․ փոստի SMTP տվյալները և ստացողի հասցեն Կարգավորումներ բաժնում։", "Enter the SMTP settings and recipient address in Settings first."),
@@ -3344,7 +3385,7 @@ internal sealed class MainForm : Form
                     $"Ամիս՝ {monthName}\nՏպված էջեր՝ {printedPages}\nՍկանավորված էջեր՝ {scannedPages}\nԱմբողջական հաշվետվությունը կցված է CSV ֆայլով։",
                     $"Month: {monthName}\nPrinted pages: {printedPages}\nScanned pages: {scannedPages}\nThe full report is attached as a CSV file.")
             };
-            var recipients = ParseEmailRecipients(_emailRecipient.Text);
+            var recipients = ParseEmailRecipients(GetCombinedEmailRecipientsText());
             var recipientList = string.Join(", ", recipients);
             foreach (var recipient in recipients)
                 message.To.Add(new MailAddress(recipient));
