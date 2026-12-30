@@ -12,7 +12,7 @@ namespace EpsonAM5000Monitor;
 internal sealed class MainForm : Form
 {
     private const string DefaultUpdateUrl = "https://github.com/RoyalArm001/softprint";
-    private static readonly TimeSpan AutoUpdateInterval = TimeSpan.FromHours(6);
+    private static readonly TimeSpan AutoUpdateInterval = TimeSpan.FromHours(3);
     private static readonly TimeSpan AutoUpdateRetryInterval = TimeSpan.FromMinutes(30);
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValue = "EpsonAM5000Monitor";
@@ -659,7 +659,7 @@ internal sealed class MainForm : Form
             field.TextChanged += (_, _) => ResetEmailLoginVerification();
         _smtpPort.ValueChanged += (_, _) => ResetEmailLoginVerification();
         page.Controls.Add(BindText(new Label { Location = new Point(22, 722), Size = new Size(560, 24), Font = new Font("Segoe UI", 10, FontStyle.Bold) },
-            "Ինքնաշխատ թարմացում (GitHub)՝ մեկնարկին և 6 ժամը մեկ", "Automatic update check (GitHub): at startup and every 6 hours"));
+            "Ինքնաշխատ թարմացում (GitHub)՝ մեկնարկին և 3 ժամը մեկ", "Automatic update check (GitHub): at startup and every 3 hours"));
         _updateUrl.SetBounds(22, 748, 640, 30);
         _updateUrl.Anchor = AnchorStyles.Top | AnchorStyles.Left;
         _updateUrl.PlaceholderText = DefaultUpdateUrl;
